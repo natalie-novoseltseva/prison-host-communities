@@ -1,0 +1,1929 @@
+---
+title: "Paper tables and figures"
+author: "Natalie Novoseltseva"
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 2
+    toc-location: left
+    code-fold: true
+editor:
+  markdown:
+    wrap: 72
+knitr:
+  opts_knit:
+    root.dir: "../.."
+---
+
+# About this qmd
+
+All final tables and figures for the paper, in one place, built from the
+same data and models as `analysis_puma_national_2022_2024.qmd`. Every
+table and figure is saved as a PNG (6.5 in wide, 300 dpi) at the end of
+its own chunk.
+
+**Main text**
+
+-   **Table 1** Data sources, **Table 2** Controls (grid style)
+-   **Figure 1** Prisons, **Figure 2** Prison exposure, **Figure 3**
+    Overdose deaths, **Figure 4** Divorce (national maps; also saved
+    two per page)
+-   **Figure 5** Distance-decay measure
+-   **Table 3** OLS, overdose; **Table 4** Descriptive statistics;
+    **Table 5** Interaction, overdose; **Table 6** OLS, divorce;
+    **Table 7** Interaction, divorce
+
+**Appendix** (Tables 8–11, Figure 6)
+
+-   A1. Alternative decay distances: Table 8 (OLS) and Table 9
+    (interaction), key estimates for h = 1, 5, 10, 25 km
+-   A2. Model checks at h = 10 km: Table 10 (without influential PUMAs,
+    without the 1% most exposed PUMAs)
+-   A3. GAM: Table 11 and Figure 6
+-   Full model tables (one per model, "Table X.") at the end, for GitHub
+
+**To change a table or figure number, edit only the `tab_no` / `fig_no`
+lists in the `numbers-and-styles` chunk.** Nothing needs to be refit.
+
+Needs `data/final/puma_race_2022_2024.csv`, made by the
+`race-shares-build` chunk in the national notebook, and the `mgcv`
+package for the GAM (comes with R).
+
+# Setup
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(sf)
+library(gt)
+library(broom)
+library(fixest)
+library(marginaleffects)
+library(patchwork)
+library(tigris)
+library(magick)
+options(tigris_use_cache = TRUE)
+
+# where every table and figure is saved
+tab_dir <- "scripts/analysis/figures/tables"
+fig_dir <- "scripts/analysis/figures"
+dir.create(tab_dir, recursive = TRUE, showWarnings = FALSE)
+```
+
+```{r}
+#| label: numbers-and-styles
+# --- Table and figure numbers: the ONLY place to edit them ---------------------
+# Names: ols_/int_ + overdose/divorce + _h + decay distance; anything not listed
+# here gets "Table X." automatically.
+tab_no <- c(
+  data_sources     = "Table 1.",
+  controls         = "Table 2.",
+  ols_overdose_h10 = "Table 3.",
+  descriptives     = "Table 4.",
+  int_overdose_h10 = "Table 5.",
+  ols_divorce_h10  = "Table 6.",
+  int_divorce_h10  = "Table 7.",
+  # Appendix: summary tables
+  summary_ols    = "Table 8.",    # A1: OLS, all decay distances
+  summary_int    = "Table 9.",    # A1: interaction, all decay distances
+  summary_checks = "Table 10.",   # A2: model checks at h = 10 km
+  gam            = "Table 11."    # A3: GAM
+  # The full model tables (one per model) are "Table X." and go on GitHub, not in the paper.
+)
+
+# GitHub repository with the full model tables (cited in the appendix table notes)
+repo_url <- "https://github.com/USERNAME/REPOSITORY"
+
+fig_no <- c(
+  prisons      = "Figure 1.",
+  exposure_map = "Figure 2.",
+  overdose     = "Figure 3.",
+  divorce      = "Figure 4.",
+  exposure     = "Figure 5.",   # distance-decay measure
+  gam          = "Figure 6."    # appendix A3
+)
+
+# --- Style 1: grid (Tables 1 and 2) --------------------------------------------
+# page: 8.5 in - 2 x 1 in margins = 6.5 in = 624 px; Times New Roman 12 pt = 16 px
+grid_opts <- list(
+  table.width                       = px(624),
+  table.font.names                  = "Times New Roman",
+  table.font.size                   = px(16),
+  table.font.color                  = "black",
+  heading.title.font.size           = px(16),
+  heading.align                     = "left",
+  heading.padding                   = px(6),
+  # width 0 (not style "hidden"): "hidden" would also remove the grid's top/bottom lines
+  heading.border.bottom.width       = px(0),
+  table.border.top.width            = px(0),
+  table.border.bottom.width         = px(0),
+  column_labels.font.weight         = "bold",
+  column_labels.padding             = px(6),
+  column_labels.border.top.color    = "black",
+  column_labels.border.top.width    = px(1),
+  column_labels.border.bottom.color = "black",
+  column_labels.border.bottom.width = px(1),
+  table_body.border.top.color       = "black",
+  table_body.border.top.width       = px(1),
+  table_body.hlines.color           = "black",
+  table_body.hlines.width           = px(1),
+  table_body.border.bottom.color    = "black",
+  table_body.border.bottom.width    = px(1),
+  data_row.padding                  = px(6),
+  source_notes.font.size            = px(14)
+)
+
+# --- Style 2: three-line journal look (Tables 3-7 and the appendix) -------------
+reg_opts <- list(
+  table.width                       = px(624),
+  table.font.names                  = "Times New Roman",
+  table.font.size                   = px(16),
+  table.font.color                  = "black",
+  heading.title.font.size           = px(16),
+  heading.align                     = "left",
+  heading.padding                   = px(6),
+  table.border.top.color            = "black",
+  table.border.top.width            = px(2),
+  table.border.bottom.color         = "black",
+  table.border.bottom.width         = px(2),
+  heading.border.bottom.color       = "black",
+  heading.border.bottom.width       = px(1),
+  column_labels.border.top.color    = "black",
+  column_labels.border.bottom.color = "black",
+  column_labels.border.bottom.width = px(1),
+  column_labels.padding             = px(5),
+  table_body.border.top.color       = "black",
+  table_body.border.top.width       = px(1),
+  table_body.border.bottom.color    = "black",
+  table_body.border.bottom.width    = px(1),
+  table_body.hlines.color           = "transparent",
+  data_row.padding                  = px(4),
+  source_notes.font.size            = px(14),
+  source_notes.padding              = px(6)
+)
+
+# appendix tables: same look, tighter rows, so two tables fit on one page
+app_opts <- reg_opts
+app_opts$data_row.padding <- px(2)
+
+# descriptives: same, plus thin lines above and below each section label
+desc_opts <- c(reg_opts,
+               list(row_group.border.top.color    = "black",
+                    row_group.border.top.width    = px(1),
+                    row_group.border.bottom.color = "black",
+                    row_group.border.bottom.width = px(1),
+                    row_group.padding             = px(4)))
+desc_opts$data_row.padding <- px(3)
+
+# --- Figure style (all figures) ------------------------------------------------
+# Color on screen, still readable in black and white: each palette is one hue that goes
+# steadily from light to dark (ColorBrewer), so the classes stay in order when printed in grey.
+# The lightest shade is skipped so no class looks like the white "No data" PUMAs.
+fig_font   <- "Times New Roman"
+prison_col <- "#B23A1E"                                                    # same red as Figure 5
+exp_cols   <- c("#C6DBEF", "#9ECAE1", "#6BAED6", "#3182BD", "#08519C")    # exposure: blue (as in Figure 5)
+od_cols    <- c("#CCECE6", "#99D8C9", "#66C2A4", "#2CA25F", "#006D2C")    # overdose: teal-green
+dv_cols    <- c("#DADAEB", "#BCBDDC", "#9E9AC8", "#756BB1", "#54278F")    # divorce: purple
+
+map_theme <- theme_void(base_family = fig_font, base_size = 9) +
+  theme(plot.title          = element_text(size = 11, hjust = 0, margin = margin(b = 4)),
+        plot.title.position = "plot",
+        plot.caption        = element_text(size = 7.5, hjust = 0, colour = "grey30",
+                                           margin = margin(t = 4)),
+        plot.caption.position = "plot",
+        legend.position     = "right",
+        legend.title        = element_text(size = 8),
+        legend.text         = element_text(size = 8),
+        legend.key.size     = unit(0.35, "cm"),
+        plot.margin         = margin(4, 4, 4, 4))
+
+# --- Model checks (appendix A2) ------------------------------------------------
+check_h <- 10   # decay distance used for the checks (main measure)
+sample_title <- c(full  = "",
+                  cooks = ", Excluding Influential PUMAs",
+                  trim  = ", Excluding the 1% Most Exposed PUMAs")
+
+# --- Labels --------------------------------------------------------------------
+ctrl_lab <- c(log_pop_density    = "Log population density",
+              pct_pop_nonmetro   = "% population in non-metro tracts",
+              log_pop            = "Log population",
+              pct_unemployed     = "% unemployed",
+              log_medhhinc       = "Log median household income",
+              pct_bachelors_plus = "% bachelor's degree or more",
+              pct_black          = "% non-Hispanic Black",
+              pct_hispanic       = "% Hispanic",
+              pct_asian          = "% non-Hispanic Asian",
+              pct_other_race     = "% other race",
+              pct_religious      = "% religious adherents")
+
+outcomes <- c(overdose_rate_2022_2024 = "Overdose deaths per 100,000",
+              pct_divorced_past_yr    = "% of ever-married adults divorced in past year")
+
+# used only in table titles (headline case), e.g.
+# "OLS Estimates of Prison Exposure and <outcome_short> (h = 10 km)"
+outcome_short <- c(overdose_rate_2022_2024 = "Overdose Deaths per 100,000",
+                   pct_divorced_past_yr    = "the Share of Ever-Married Adults Divorced in the Past Year")
+
+outcome_note <- c(overdose_rate_2022_2024 = "overdose deaths per 100,000",
+                  pct_divorced_past_yr    = "% of ever-married adults divorced in the past year")
+```
+
+# Data
+
+```{r}
+#| label: data-load
+# Exposure, outcomes and controls (same files as the national notebook), plus race/ethnicity shares
+exposure <- read_csv("data/final/puma_prison_exposure.csv",
+                     col_types = cols(GEOID20 = col_character()))
+
+race_puma <- read_csv("data/final/puma_race_2022_2024.csv",
+                      col_types = cols(GEOID20 = col_character()))
+
+puma_df <- st_read("data/final/national_puma_dataset_2022_2024.gpkg", quiet = TRUE) %>%
+  st_drop_geometry() %>%
+  select(-any_of(setdiff(names(exposure), "GEOID20"))) %>%
+  left_join(exposure, by = "GEOID20") %>%
+  left_join(race_puma, by = "GEOID20") %>%
+  filter(!state_fips %in% c("02", "15"))   # contiguous US only: drop Alaska and Hawaii
+
+nrow(puma_df)                     # 2447
+sum(is.na(puma_df$pct_black))     # should be 0
+```
+
+```{r}
+#| label: model-setup
+# Decay distances
+decay <- tibble(x = c("prison_exp_h1", "prison_exp_h5", "prison_exp_h10", "prison_exp_h25"),
+                h = c(1, 5, 10, 25))
+
+# Controls (non-Hispanic White is the reference for the race/ethnicity shares)
+ctrl_geo      <- c("log_pop_density", "pct_pop_nonmetro", "log_pop")
+ctrl_econ     <- c("pct_unemployed", "log_medhhinc")
+ctrl_educ     <- c("pct_bachelors_plus")
+ctrl_race     <- c("pct_black", "pct_hispanic", "pct_asian", "pct_other_race")
+ctrl_religion <- c("pct_religious")
+
+ctrl_by_y <- list(overdose_rate_2022_2024 = c(ctrl_geo, ctrl_econ, ctrl_educ, ctrl_race),
+                  pct_divorced_past_yr    = c(ctrl_geo, ctrl_econ, ctrl_educ, ctrl_race, ctrl_religion))
+
+ctrl_str <- map_chr(ctrl_by_y, ~ str_c(.x, collapse = " + "))
+
+# Standardize the decay measures on the analysis sample; rural = more than half in non-metro tracts
+puma_m <- puma_df %>%
+  mutate(across(all_of(decay$x), ~ as.numeric(scale(.x))),
+         rural = as.integer(pct_pop_nonmetro > 50))
+
+# One complete-case sample per outcome
+model_data <- imap(ctrl_by_y, ~ puma_m %>%
+                     drop_na(all_of(c(.y, decay$x, .x, "state_fips"))))
+
+map_int(model_data, nrow)   # PUMAs per outcome
+```
+
+# Data and measures
+
+## Table 1. Data sources
+
+```{r}
+#| label: tbl-data-sources
+data_sources <- tribble(
+  ~Data,                              ~Source,                                                                                                   ~Level,                    ~Years,
+  "ACS 1-year microdata",             "U.S. Census Bureau, via IPUMS USA",                                                                       "Individual / household",  "2022–2024",
+  "Overdose deaths by census tract",  "Centers for Disease Control and Prevention (CDC)",                                                         "Census tract",            "2022–2024",
+  "Prison Boundaries",                "Homeland Infrastructure Foundation-Level Data (HIFLD), via Inter-university Consortium for Political and Social Research (ICPSR)", "Facility (point)", "2024",
+  "Decennial Census data",            "U.S. Census Bureau",                                                                                      "Census tract",            "2020",
+  "Tract-to-PUMA relationship file",  "U.S. Census Bureau",                                                                                      "–",                       "2020",
+  "Rural-Urban Commuting Area codes", "U.S. Department of Agriculture (USDA)",                                                                   "Census tract",            "2020",
+  "U.S. Religion Census data",        "Association of Statisticians of American Religious Bodies (ASARB)",                                       "County",                  "2020",
+  "PUMA boundaries",                  "U.S. Census Bureau",                                                                                      "PUMA",                    "2020"
+)
+
+tbl_data_sources <- data_sources %>%
+  gt() %>%
+  tab_header(title = md(str_c("**", tab_no[["data_sources"]], "** Data Sources"))) %>%
+  cols_width(Data ~ pct(27), Source ~ pct(40), Level ~ pct(19), Years ~ pct(14)) %>%
+  cols_align(align = "left", columns = everything()) %>%
+  # top-align text so multi-line cells start on the same line
+  tab_style(style = cell_text(v_align = "top"), locations = cells_body()) %>%
+  # keep "2022–2024" on one line
+  tab_style(style = cell_text(whitespace = "nowrap"),
+            locations = list(cells_body(columns = Years), cells_column_labels(columns = Years))) %>%
+  # full thin grid: every side of every header and body cell
+  tab_style(style = cell_borders(sides = "all", color = "black", weight = px(1)),
+            locations = list(cells_body(), cells_column_labels())) %>%
+  rlang::exec(tab_options, ., !!!grid_opts)
+
+tbl_data_sources
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/data_sources.png")
+gtsave(tbl_data_sources, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+## Table 2. Controls
+
+```{r}
+#| label: tbl-controls
+controls <- tribble(
+  ~Group,               ~Variable,                            ~Construction,
+  "Geographic",         "% population in non-metro tracts",   "Share of the PUMA’s 2020 population living in non-metropolitan census tracts (USDA RUCA codes 4–10)",
+  "Geographic",         "Population density (log)",           "Non-institutional population divided by land area (people per km²), logged",
+  "Geographic",         "Population (log)",                   "Non-institutional population (average of 2022–2024), logged",
+  "Socioeconomic",      "% unemployed",                       "Unemployed people as a share of the labor force",
+  "Socioeconomic",      "Median household income (log)",      "Weighted median household income in 2024 dollars (CPI-adjusted), logged",
+  "Socioeconomic",      "% bachelor’s degree or more",        "Share of adults aged 25+ with at least a bachelor’s degree",
+  "Demographic",        "% Black",                            "Share of the population who are non-Hispanic Black",
+  "Demographic",        "% Hispanic",                         "Share of the population who are Hispanic (of any race)",
+  "Demographic",        "% Asian",                            "Share of the population who are non-Hispanic Asian",
+  "Demographic",        "% Other",                            "Share of the population who are non-Hispanic and of another race (including American Indian/Alaska Native and multiracial)",
+  "Divorce model only", "% religious adherents",              "Religious adherents per 100 residents by county (2020 U.S. Religion Census), population-weighted to PUMAs"
+) %>%
+  # show each group name once, on its first row; the helper columns mark
+  # where a group starts and ends so the group cell can look merged
+  mutate(first = Group != lag(Group, default = ""),
+         last  = Group != lead(Group, default = ""),
+         Group = if_else(first, Group, ""))
+
+tbl_controls <- controls %>%
+  gt() %>%
+  cols_hide(c(first, last)) %>%
+  tab_header(title = md(str_c("**", tab_no[["controls"]], "** Controls"))) %>%
+  cols_width(Group ~ pct(19), Variable ~ pct(29), Construction ~ pct(52)) %>%
+  cols_align(align = "left", columns = everything()) %>%
+  tab_style(style = cell_text(v_align = "top"), locations = cells_body()) %>%
+  # full thin grid, same as Table 1
+  tab_style(style = cell_borders(sides = "all", color = "black", weight = px(1)),
+            locations = list(cells_body(), cells_column_labels())) %>%
+  # remove the lines inside each group in the Group column (looks like one merged cell)
+  tab_style(style = cell_borders(sides = "bottom", color = "white", weight = px(1)),
+            locations = cells_body(columns = Group, rows = !last)) %>%
+  tab_style(style = cell_borders(sides = "top", color = "white", weight = px(1)),
+            locations = cells_body(columns = Group, rows = !first)) %>%
+  rlang::exec(tab_options, ., !!!grid_opts)
+
+tbl_controls
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/controls.png")
+gtsave(tbl_controls, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+## Figures 1–4. National maps
+
+Each map is 6.5 × 2.8 in and all four use the same frame, so the titles
+and maps line up when stacked. The `fig-maps-page` chunk also saves them
+two per page: prisons + exposure (Figures 1–2) and overdose + divorce
+(Figures 3–4).
+
+```{r}
+#| label: map-setup
+# Open state and federal facilities, as points (same filter as the exposure notebook)
+prisons <- st_read("data/raw/prison-boundaries-1-geojson.geojson", quiet = TRUE) %>%
+  st_make_valid() %>%
+  filter(STATUS == "OPEN", TYPE %in% c("STATE", "FEDERAL")) %>%
+  st_centroid() %>%
+  st_transform(5070)
+
+# PUMA boundaries (also used by Figure 5) and the analysis sample with its outcomes
+puma_info <- st_read("data/final/national_puma_dataset_2022_2024.gpkg", quiet = TRUE) %>%
+  st_transform(5070)
+
+puma_map <- puma_info %>%
+  select(GEOID20) %>%
+  inner_join(puma_df %>% select(GEOID20, overdose_rate_2022_2024, pct_divorced_past_yr),
+             by = "GEOID20")
+
+# State outlines, contiguous US (same states as the PUMAs)
+us_states <- tigris::states(cb = TRUE, year = 2020) %>%
+  filter(STATEFP %in% unique(puma_df$state_fips)) %>%
+  st_transform(5070)
+
+# Prisons in the contiguous US only
+prisons_us <- prisons %>% st_filter(us_states)
+
+# Same frame for Figures 1–3, wide enough to fill the 6.5 in width, so the title starts at the
+# left edge and the map sits in exactly the same place on all three figures
+map_h     <- 2.8                                 # height of each map (in); two per page
+us_box    <- st_bbox(us_states)
+y_rng     <- us_box[["ymax"]] - us_box[["ymin"]]
+map_ratio <- 3                                   # frame width / height (wider than the figure needs)
+map_xlim  <- c(us_box[["xmin"]], us_box[["xmin"]] + map_ratio * y_rng)
+map_ylim  <- c(us_box[["ymin"]], us_box[["ymax"]])
+legend_x  <- (us_box[["xmax"]] - us_box[["xmin"]]) / (map_ratio * y_rng) + 0.03   # just right of the map
+
+# legend placement, shared by all three maps
+map_legend <- theme(legend.position        = "inside",
+                    legend.position.inside = c(legend_x, 0.5),
+                    legend.justification   = c(0, 0.5))
+
+# boundary lines in the legend, shared by all three maps
+boundary_scale <- scale_linetype_manual(
+  name = NULL,
+  breaks = c("PUMA", "State"),
+  values = c("PUMA" = "solid", "State" = "solid"),
+  guide = guide_legend(order = 2,
+                       override.aes = list(colour = c("grey75", "grey20"),
+                                           linewidth = c(0.4, 0.6))))
+```
+
+### Figure 1. Prisons
+
+```{r}
+#| label: fig-prisons-map
+#| fig-width: 6.5
+#| fig-height: 2.8
+# one legend entry for all open state and federal prisons, with the total count
+prison_key <- str_c("Open state and federal\nprisons (n = ",
+                    format(nrow(prisons_us), big.mark = ","), ")")
+
+fig_prisons <- ggplot() +
+  geom_sf(data = puma_map, aes(linetype = "PUMA"), fill = "white", colour = "grey75",
+          linewidth = 0.15, key_glyph = "path") +
+  geom_sf(data = us_states, aes(linetype = "State"), fill = NA, colour = "grey20",
+          linewidth = 0.25, key_glyph = "path") +
+  geom_sf(data = prisons_us, aes(colour = prison_key), shape = 16, size = 0.75) +
+  scale_colour_manual(name = NULL, values = set_names(prison_col, prison_key),
+                      guide = guide_legend(order = 1, override.aes = list(size = 1.5))) +   # bigger dot in the legend only
+  boundary_scale +
+  coord_sf(xlim = map_xlim, ylim = map_ylim, expand = FALSE) +
+  labs(title   = as.expression(bquote(bold(.(fig_no[["prisons"]])) ~ "Open State and Federal Prisons, Contiguous United States")),
+       caption = str_c("Sources: HIFLD Prison Boundaries (via ICPSR);\n",
+                       "U.S. Census Bureau 2020 PUMA and state boundaries.")) +
+  map_theme +
+  map_legend
+
+fig_prisons
+
+# save: 6.5 in wide, 300 dpi
+ggsave(str_c(fig_dir, "/figure_prisons_map.png"), fig_prisons, width = 6.5, height = map_h, units = "in",
+       dpi = 300, bg = "white", device = ragg::agg_png)
+```
+
+### Figure 2. Prison exposure
+
+```{r}
+#| label: fig-exposure-map
+#| fig-width: 6.5
+#| fig-height: 2.8
+# PUMA exposure in raw units (from puma_df; the models use the standardized version)
+ex_vals <- puma_map %>%
+  left_join(puma_df %>% select(GEOID20, prison_exp_h10), by = "GEOID20")
+
+# five classes with about equal numbers of PUMAs (quintiles, cut points rounded to 2 significant digits)
+ex_cuts <- quantile(ex_vals$prison_exp_h10, probs = c(0.2, 0.4, 0.6, 0.8), na.rm = TRUE) %>%
+  signif(2) %>%
+  unique()
+ex_txt  <- str_trim(formatC(ex_cuts, format = "fg", digits = 2))   # e.g. "0.0031", never "3.1e-03"
+ex_labs <- c(str_c("Under ", first(ex_txt)),
+             str_c(head(ex_txt, -1), "–", ex_txt[-1]),
+             str_c(last(ex_txt), " or more"))
+
+ex_map <- ex_vals %>%
+  mutate(cls = cut(prison_exp_h10, c(-Inf, ex_cuts, Inf), labels = ex_labs, right = FALSE) %>%
+           fct_na_value_to_level("No data"))
+
+fig_exposure_map <- ggplot() +
+  geom_sf(data = ex_map, aes(fill = cls), colour = NA) +
+  # boundaries as their own layers, so they get their own legend entries
+  geom_sf(data = puma_map, aes(linetype = "PUMA"), fill = NA, colour = "grey75",
+          linewidth = 0.15, key_glyph = "path") +
+  geom_sf(data = us_states, aes(linetype = "State"), fill = NA, colour = "grey20",
+          linewidth = 0.25, key_glyph = "path") +
+  scale_fill_manual(name = "Prison exposure\n(h = 10 km)",
+                    values = set_names(c(exp_cols[seq_along(ex_labs)], "white"), c(ex_labs, "No data")),
+                    guide = guide_legend(order = 1,   # thin outline so the "No data" key shows
+                                         override.aes = list(colour = "grey60", linewidth = 0.2))) +
+  boundary_scale +
+  coord_sf(xlim = map_xlim, ylim = map_ylim, expand = FALSE) +
+  labs(title   = as.expression(bquote(bold(.(fig_no[["exposure_map"]])) ~ "Prison Exposure by PUMA (h = 10 km)")),
+       caption = str_c("Sources: HIFLD Prison Boundaries (via ICPSR); 2020 census tract, PUMA, and state boundaries; author's calculations.\n",
+                       "Exposure is a distance-weighted count of prisons (quintiles; see ",
+                       str_remove(fig_no[["exposure"]], "\\.$"), ").")) +
+  map_theme +
+  map_legend
+
+fig_exposure_map
+
+# save: 6.5 in wide, 300 dpi
+ggsave(str_c(fig_dir, "/figure_exposure_map.png"), fig_exposure_map, width = 6.5, height = map_h, units = "in",
+       dpi = 300, bg = "white", device = ragg::agg_png)
+```
+
+### Figure 3. Overdose deaths
+
+```{r}
+#| label: fig-overdose-map
+#| fig-width: 6.5
+#| fig-height: 2.8
+# five classes with about equal numbers of PUMAs (quintiles, cut points rounded)
+od_cuts <- quantile(puma_map$overdose_rate_2022_2024, probs = c(0.2, 0.4, 0.6, 0.8), na.rm = TRUE) %>%
+  round() %>%                                      # cut points rounded to whole numbers
+  unique()
+od_labs <- c(str_c("Under ", first(od_cuts)),
+             str_c(head(od_cuts, -1), "–", od_cuts[-1]),
+             str_c(last(od_cuts), " or more"))
+
+od_map <- puma_map %>%
+  mutate(cls = cut(overdose_rate_2022_2024, c(-Inf, od_cuts, Inf), labels = od_labs, right = FALSE) %>%
+           fct_na_value_to_level("No data"))
+
+fig_overdose <- ggplot() +
+  geom_sf(data = od_map, aes(fill = cls), colour = NA) +
+  # boundaries as their own layers, so they get their own legend entries
+  geom_sf(data = puma_map, aes(linetype = "PUMA"), fill = NA, colour = "grey75",
+          linewidth = 0.15, key_glyph = "path") +
+  geom_sf(data = us_states, aes(linetype = "State"), fill = NA, colour = "grey20",
+          linewidth = 0.25, key_glyph = "path") +
+  scale_fill_manual(name = "Overdose deaths\nper 100,000",
+                    values = set_names(c(od_cols[seq_along(od_labs)], "white"), c(od_labs, "No data")),
+                    guide = guide_legend(order = 1,   # thin outline so the "No data" key shows
+                                         override.aes = list(colour = "grey60", linewidth = 0.2))) +
+  boundary_scale +
+  coord_sf(xlim = map_xlim, ylim = map_ylim, expand = FALSE) +
+  labs(title   = as.expression(bquote(bold(.(fig_no[["overdose"]])) ~ "Overdose Deaths per 100,000 by PUMA, 2022–2024")),
+       caption = str_c("Sources: CDC overdose deaths by census tract (quintiles), 2022–2024, aggregated to PUMAs (author's calculations);\n",
+                       "U.S. Census Bureau 2020 PUMA and state boundaries.")) +
+  map_theme +
+  map_legend
+
+fig_overdose
+
+# save: 6.5 in wide, 300 dpi
+ggsave(str_c(fig_dir, "/figure_overdose_map.png"), fig_overdose, width = 6.5, height = map_h, units = "in",
+       dpi = 300, bg = "white", device = ragg::agg_png)
+```
+
+### Figure 4. Divorce
+
+```{r}
+#| label: fig-divorce-map
+#| fig-width: 6.5
+#| fig-height: 2.8
+# five classes with about equal numbers of PUMAs (quintiles, cut points rounded)
+dv_cuts <- quantile(puma_map$pct_divorced_past_yr, probs = c(0.2, 0.4, 0.6, 0.8), na.rm = TRUE) %>%
+  round(1) %>%                                     # cut points rounded to one decimal
+  unique()
+dv_txt  <- sprintf("%.1f", dv_cuts)
+dv_labs <- c(str_c("Under ", first(dv_txt)),
+             str_c(head(dv_txt, -1), "–", dv_txt[-1]),
+             str_c(last(dv_txt), " or more"))
+
+dv_map <- puma_map %>%
+  mutate(cls = cut(pct_divorced_past_yr, c(-Inf, dv_cuts, Inf), labels = dv_labs, right = FALSE) %>%
+           fct_na_value_to_level("No data"))
+
+fig_divorce <- ggplot() +
+  geom_sf(data = dv_map, aes(fill = cls), colour = NA) +
+  # boundaries as their own layers, so they get their own legend entries
+  geom_sf(data = puma_map, aes(linetype = "PUMA"), fill = NA, colour = "grey75",
+          linewidth = 0.15, key_glyph = "path") +
+  geom_sf(data = us_states, aes(linetype = "State"), fill = NA, colour = "grey20",
+          linewidth = 0.25, key_glyph = "path") +
+  scale_fill_manual(name = "% divorced in\nthe past year",
+                    values = set_names(c(dv_cols[seq_along(dv_labs)], "white"), c(dv_labs, "No data")),
+                    guide = guide_legend(order = 1,   # thin outline so the "No data" key shows
+                                         override.aes = list(colour = "grey60", linewidth = 0.2))) +
+  boundary_scale +
+  coord_sf(xlim = map_xlim, ylim = map_ylim, expand = FALSE) +
+  labs(title   = as.expression(bquote(bold(.(fig_no[["divorce"]])) ~ "Divorce in the Past Year by PUMA, 2022–2024")),
+       caption = str_c("Sources: ACS 1-year microdata on ever-married adults (quintiles), 2022–2024 (U.S. Census Bureau, via IPUMS USA);\n",
+                       "U.S. Census Bureau 2020 PUMA and state boundaries.")) +
+  map_theme +
+  map_legend
+
+fig_divorce
+
+# save: 6.5 in wide, 300 dpi
+ggsave(str_c(fig_dir, "/figure_divorce_map.png"), fig_divorce, width = 6.5, height = map_h, units = "in",
+       dpi = 300, bg = "white", device = ragg::agg_png)
+```
+
+### Maps, two per page
+
+```{r}
+#| label: fig-maps-page
+# Two maps per page: prisons + exposure (Figures 1–2), overdose + divorce (Figures 3–4)
+walk2(list(c("figure_prisons_map", "figure_exposure_map"),
+           c("figure_overdose_map", "figure_divorce_map")),
+      c("figures_1_2_page", "figures_3_4_page"),
+      ~ image_read(str_c(fig_dir, "/", .x, ".png")) %>%
+          image_append(stack = TRUE) %>%
+          image_write(str_c(fig_dir, "/", .y, ".png"), format = "png", density = "300x300"))
+```
+
+## Figure 5. Distance-decay measure
+
+```{r}
+#| label: fig-exposure-setup
+# Inputs for the figure, read from files saved by the exposure notebook.
+# If a path is different on your computer, fix only that path.
+
+# (prisons and puma_info come from the map-setup chunk)
+
+# One point per tract (2020 population center)
+tract_pts <- st_read("data/raw/tract_popcenters_2020.gpkg", quiet = TRUE)
+
+# Tract-level exposure (h = 1, 5, 10, 25)
+tract_exposure <- read_csv("data/final/tract_prison_exposure.csv",
+                           col_types = cols(GEOID = col_character()))
+
+# Which PUMA each tract belongs to (Census relationship file)
+tract_weights <- read_csv(
+  "https://www2.census.gov/geo/docs/maps-data/data/rel2020/2020_Census_Tract_to_2020_PUMA.txt",
+  col_types = cols(.default = "c")) %>%
+  transmute(GEOID   = paste0(STATEFP, COUNTYFP, TRACTCE),
+            GEOID20 = paste0(STATEFP, PUMA5CE))
+
+# PUMA-level exposure
+puma_exp <- exposure
+
+# Quick check: all should be TRUE
+c(prisons      = nrow(prisons) > 0,
+  tract_pts    = nrow(tract_pts) > 0,
+  tract_h5     = "prison_exp_h5" %in% names(tract_exposure),
+  puma_h5      = "prison_exp_h5" %in% names(puma_exp),
+  example_puma = "3600704" %in% puma_info$GEOID20)
+```
+
+```{r}
+#| label: fig-exposure-example
+#| fig-width: 6.5
+#| fig-height: 4.4
+h_ex          <- 5               # decay distance shown (km): 1, 5, 10 or 25
+example_puma  <- "3600704"       # Cayuga & Onondaga (South) Counties PUMA, NY
+example_tract <- "36011042100"   # Census Tract 421, next to Auburn Correctional Facility
+
+exp_col    <- paste0("prison_exp_h", h_ex)
+fig_font   <- "Times New Roman"
+prison_col <- "#B23A1E"
+
+puma_shape <- puma_info %>% filter(GEOID20 == example_puma)
+
+# Tracts in the PUMA, with their exposure (for h_ex)
+ex_tracts <- tract_weights %>%
+  filter(GEOID20 == example_puma) %>%
+  left_join(tract_exposure %>% select(GEOID, exposure = all_of(exp_col)), by = "GEOID")
+
+state_tracts <- tigris::tracts(state = str_sub(example_puma, 1, 2), cb = TRUE, year = 2020) %>%
+  st_transform(5070)
+
+tract_shapes <- state_tracts %>%
+  filter(GEOID %in% ex_tracts$GEOID) %>%
+  left_join(ex_tracts, by = "GEOID")
+
+ex_centers <- tract_pts %>% filter(GEOID %in% ex_tracts$GEOID)
+
+# Example tract and its population center
+ex_tract <- tract_shapes %>% filter(GEOID == example_tract)
+ex_pt    <- ex_centers %>% filter(GEOID == example_tract)
+ex_xy    <- st_coordinates(ex_pt)
+
+# Rings at h, 2h, 3h around the population center
+rings <- tibble(k = 1:3) %>%
+  mutate(geometry = map(k, ~ st_geometry(st_buffer(ex_pt, .x * h_ex * 1000))[[1]])) %>%
+  st_as_sf(crs = 5070)
+
+# Ring labels straight below the center, away from the prison labels
+angle <- 270 * pi / 180
+ring_labels <- tibble(k = 1:3,
+                      x = ex_xy[, "X"] + cos(angle) * (1:3) * h_ex * 1000,
+                      y = ex_xy[, "Y"] + sin(angle) * (1:3) * h_ex * 1000,
+                      label = paste0((1:3) * h_ex, " km"))
+
+# Prisons within 4h, from nearest to farthest
+near_prisons <- prisons %>%
+  mutate(d_km = as.numeric(st_distance(geometry, ex_pt)) / 1000) %>%
+  filter(d_km <= 4 * h_ex) %>%
+  arrange(d_km) %>%
+  mutate(weight = exp(-d_km / h_ex),
+         label  = sprintf("%s\n at %.2f km, h = %.2f",
+                          str_wrap(str_to_title(NAME), width = 20), d_km, weight))
+
+# Where each label box goes, in km from its prison (nearest prison first).
+# Set by hand for this example so the boxes don't overlap each other or the rings.
+label_offsets <- tibble(dx_km = c(-11, -8,  8),
+                        dy_km = c(  2,  6, -8))
+
+prison_labels <- near_prisons %>%
+  mutate(px = st_coordinates(.)[, "X"],
+         py = st_coordinates(.)[, "Y"]) %>%
+  st_drop_geometry() %>%
+  slice(seq_len(nrow(label_offsets))) %>%
+  bind_cols(label_offsets) %>%
+  mutate(lx = px + dx_km * 1000,
+         ly = py + dy_km * 1000)
+
+tract_value <- ex_tract$exposure
+
+# Sum shown inside panel A ("…" = farther prisons, each adding < 0.05)
+sum_label <- sprintf("Tract exposure = %s + … = %.2f",
+                     paste(sprintf("%.2f", near_prisons$weight), collapse = " + "),
+                     tract_value)
+
+zoom <- 4 * h_ex * 1000
+
+point_breaks <- c("Selected tract center", "Other tract centers", "Prison")
+
+# Panel A: map
+p_map <- ggplot() +
+  geom_sf(data = state_tracts, fill = "grey94", colour = "white", linewidth = 0.3) +
+  geom_sf(data = tract_shapes, aes(fill = exposure), colour = "white", linewidth = 0.3) +
+  geom_sf(data = puma_shape, aes(linetype = "PUMA boundary"), fill = NA,
+          colour = "grey15", linewidth = 0.7, key_glyph = "path") +
+  geom_sf(data = rings, fill = NA, colour = "grey30", linewidth = 0.4, linetype = "dashed") +
+  geom_label(data = ring_labels, aes(x, y, label = label), family = fig_font, size = 2.3,
+             fill = "white", label.size = 0, label.padding = unit(0.08, "lines")) +
+  geom_sf(data = ex_centers, aes(colour = point_breaks[2]), size = 0.8) +
+  geom_sf(data = near_prisons, aes(colour = point_breaks[3]), shape = 17, size = 2.2) +
+  geom_segment(data = prison_labels, aes(x = lx, y = ly, xend = px, yend = py),
+               linewidth = 0.25, colour = "grey20") +
+  geom_label(data = prison_labels, aes(lx, ly, label = label),
+             family = fig_font, size = 2.3, lineheight = 0.9,
+             fill = "white", label.size = 0.15, label.r = unit(0, "lines"),
+             label.padding = unit(0.18, "lines")) +
+  geom_sf(data = ex_pt, aes(colour = point_breaks[1]), size = 1.4,
+          shape = 21, fill = "black", stroke = 0.6) +
+  annotate("label", x = ex_xy[, "X"] - 0.95 * zoom, y = ex_xy[, "Y"] - 0.92 * zoom,
+           label = sum_label, hjust = 0, vjust = 0, family = fig_font, size = 2.4,
+           fill = "white", label.size = 0, label.padding = unit(0.15, "lines")) +
+  scale_fill_distiller(palette = "Blues", direction = 1,
+                       name = paste0("Exposure (h = ", h_ex, " km)"),
+                       guide = guide_colourbar(order = 1, title.position = "top",
+                                               barwidth = unit(2.2, "cm"),
+                                               barheight = unit(0.2, "cm"))) +
+  scale_colour_manual(
+    name = NULL,
+    breaks = point_breaks,
+    values = setNames(c("black", "grey40", prison_col), point_breaks),
+    guide = guide_legend(order = 2, nrow = 1,
+                         override.aes = list(shape = c(21, 19, 17), size = c(1.4, 0.9, 2.2),
+                                             fill = c("black", NA, NA)))
+  ) +
+  scale_linetype_manual(
+    name = NULL, values = c("PUMA boundary" = "solid"),
+    guide = guide_legend(order = 3, override.aes = list(colour = "grey15", linewidth = 0.7))
+  ) +
+  coord_sf(xlim = ex_xy[, "X"] + c(-zoom, zoom),
+           ylim = ex_xy[, "Y"] + c(-zoom, zoom), expand = FALSE) +
+  theme_void(base_family = fig_font, base_size = 9)
+
+# Panel B: decay curves
+decay_curves <- expand_grid(h = c(1, 5, 10, 25), d_km = seq(0, 30, by = 0.1)) %>%
+  mutate(weight = exp(-d_km / h))
+
+# one label per curve, placed where the curves are far apart
+curve_labels <- tibble(h = c(1, 5, 10, 25), d_km = c(2, 11, 17, 24)) %>%
+  mutate(weight = exp(-d_km / h),
+         label  = paste0("h = ", h, " km"))
+
+p_curve <- ggplot(decay_curves, aes(d_km, weight, group = h)) +
+  geom_hline(yintercept = exp(-1), linetype = "dotted", colour = "grey50") +
+  geom_line(data = filter(decay_curves, h != h_ex), colour = "grey70", linewidth = 0.5) +
+  geom_line(data = filter(decay_curves, h == h_ex), colour = "black", linewidth = 0.9) +
+  geom_text(data = curve_labels,
+            aes(label = label, colour = h == h_ex, fontface = if_else(h == h_ex, "bold", "plain")),
+            family = fig_font, size = 2.6, hjust = 0, nudge_x = 0.3, nudge_y = 0.04,
+            show.legend = FALSE) +
+  scale_colour_manual(values = c(`TRUE` = "black", `FALSE` = "grey45"), guide = "none") +
+  geom_point(data = st_drop_geometry(near_prisons), aes(d_km, weight), inherit.aes = FALSE,
+             shape = 17, colour = prison_col, size = 2.2) +
+  scale_x_continuous(breaks = seq(0, 30, by = 5), expand = expansion(mult = c(0.01, 0.02))) +
+  scale_y_continuous(breaks = c(0, 0.25, exp(-1), 0.5, 0.75, 1),
+                     labels = c("0", "0.25", "0.37", "0.50", "0.75", "1"),
+                     limits = c(0, 1.02)) +
+  labs(x = "Distance from population center (km)",
+       y = "Weight, exp(−d / h)") +
+  theme_minimal(base_family = fig_font, base_size = 9) +
+  theme(aspect.ratio = 1,
+        panel.grid.minor = element_blank(),
+        panel.grid.major = element_line(colour = "grey92"))
+
+# Panel titles as their own row, so A and B always sit at the same height
+title_a <- ggplot() +
+  annotate("text", x = 0, y = 0.5, hjust = 0, family = fig_font, fontface = "bold",
+           size = 9.5 / .pt, label = paste0("A. Exposure of one tract (h = ", h_ex, " km)")) +
+  scale_x_continuous(limits = c(0, 1), expand = c(0, 0)) +
+  theme_void()
+
+title_b <- ggplot() +
+  annotate("text", x = 0, y = 0.5, hjust = 0, family = fig_font, fontface = "bold",
+           size = 9.5 / .pt, label = "B. Weight of a prison by distance") +
+  scale_x_continuous(limits = c(0, 1), expand = c(0, 0)) +
+  theme_void()
+
+# Combine: figure title (number from fig_no), panel titles, panels, legend row, sources line
+fig_exposure <- title_a + title_b + p_map + p_curve +
+  plot_layout(ncol = 2, widths = c(1, 1), heights = c(0.06, 1), guides = "collect") +
+  plot_annotation(
+    title   = as.expression(bquote(bold(.(fig_no[["exposure"]])) ~ "Distance-Decay Measure")),
+    caption = paste0("Sources: HIFLD Prison Boundaries (via ICPSR); 2020 census tract boundaries,\n",
+                     "PUMA boundaries, and tract-to-PUMA relationship file; author's calculations."),
+    theme = theme(plot.title   = element_text(family = fig_font, size = 11, hjust = 0),
+                  plot.caption = element_text(family = fig_font, size = 7.5, hjust = 0,
+                                              colour = "grey30"))
+  ) &
+  theme(plot.title.position = "plot",
+        legend.position = "bottom",
+        legend.box = "horizontal",
+        legend.justification = "center",
+        legend.text = element_text(size = 8, family = fig_font),
+        legend.title = element_text(size = 8, family = fig_font),
+        legend.key.size = unit(0.35, "cm"),
+        legend.spacing.x = unit(0.4, "cm"),       # gap between the color bar and the other keys
+        legend.key.spacing.x = unit(0.1, "cm"),   # keys within the point legend stay close
+        legend.margin = margin(0, 0, 0, 0))
+
+fig_exposure
+
+# save: 6.5 in wide, 300 dpi (ragg measures Times New Roman correctly)
+ggsave(str_c(fig_dir, "/figure_exposure_example.png"), fig_exposure, width = 6.5, height = 4.4, units = "in",
+       dpi = 300, bg = "white", device = ragg::agg_png)
+```
+
+# Descriptive statistics
+
+## Table 4. Descriptive statistics
+
+```{r}
+#| label: tbl-descriptives
+desc_vars <- tribble(
+  ~var,                      ~label,                                           ~section,
+  "overdose_rate_2022_2024", "Overdose deaths per 100,000",                    "Outcomes",
+  "pct_divorced_past_yr",    "% of ever-married adults divorced in past year", "Outcomes",
+  "prison_exp_h1",           "Exposure, h = 1 km",                             "Prison exposure",
+  "prison_exp_h5",           "Exposure, h = 5 km",                             "Prison exposure",
+  "prison_exp_h10",          "Exposure, h = 10 km",                            "Prison exposure",
+  "prison_exp_h25",          "Exposure, h = 25 km",                            "Prison exposure",
+  "prison_present_in_puma",  "Contains an open prison (share)",                "Prison exposure",
+  "num_prisons_in_puma",     "Number of open prisons",                         "Prison exposure",
+  "pop",                     "Population",                                     "Controls",
+  "pop_density",             "Population density (per km²)",                   "Controls",
+  "pct_pop_nonmetro",        "% population in non-metro tracts",               "Controls",
+  "pct_unemployed",          "% unemployed",                                   "Controls",
+  "medhhinc",                "Median household income ($)",                    "Controls",
+  "pct_bachelors_plus",      "% bachelor's degree or more",                    "Controls",
+  "pct_white_nh",            "% non-Hispanic White",                           "Controls",
+  "pct_black",               "% non-Hispanic Black",                           "Controls",
+  "pct_hispanic",            "% Hispanic",                                     "Controls",
+  "pct_asian",               "% non-Hispanic Asian",                           "Controls",
+  "pct_other_race",          "% other race",                                   "Controls",
+  "pct_religious",           "% religious adherents",                          "Controls"
+)
+
+big_vars <- c("pop", "pop_density", "medhhinc")   # shown without decimals
+
+# analysis sample, raw (not standardized) values; logged controls back in their units
+desc_data <- puma_df %>%
+  semi_join(model_data[["overdose_rate_2022_2024"]], by = "GEOID20") %>%
+  mutate(group       = if_else(pct_pop_nonmetro > 50, "Rural", "Urban"),
+         pop         = exp(log_pop),
+         pop_density = exp(log_pop_density),
+         medhhinc    = exp(log_medhhinc))
+
+n_grp <- desc_data %>% count(group) %>% deframe()
+
+desc_long <- desc_data %>%
+  select(group, all_of(desc_vars$var)) %>%
+  pivot_longer(-group, names_to = "var")
+
+# mean (SD) for all, urban and rural
+desc_stats <- desc_long %>%
+  bind_rows(mutate(desc_long, group = "All")) %>%
+  group_by(group, var) %>%
+  summarise(mean = mean(value, na.rm = TRUE), sd = sd(value, na.rm = TRUE), .groups = "drop") %>%
+  mutate(digits = if_else(var %in% big_vars, 0, 2)) %>%
+  rowwise() %>%   # formatC takes one digits value at a time
+  mutate(cell = str_c(formatC(mean, format = "f", digits = digits, big.mark = ","), " (",
+                      formatC(sd,   format = "f", digits = digits, big.mark = ","), ")")) %>%
+  ungroup() %>%
+  select(group, var, cell) %>%
+  pivot_wider(names_from = group, values_from = cell)
+
+# rural - urban difference with a two-sample t-test
+desc_diff <- desc_long %>%
+  group_by(var) %>%
+  summarise(diff = mean(value[group == "Rural"], na.rm = TRUE) - mean(value[group == "Urban"], na.rm = TRUE),
+            p    = t.test(value ~ group)$p.value) %>%
+  rowwise() %>%
+  mutate(stars      = case_when(p < 0.001 ~ "***", p < 0.01 ~ "**", p < 0.05 ~ "*", TRUE ~ ""),
+         Difference = str_c(formatC(diff, format = "f", digits = if_else(var %in% big_vars, 0, 2),
+                                    big.mark = ","), stars)) %>%
+  ungroup() %>%
+  select(var, Difference)
+
+tab_desc <- desc_vars %>%
+  left_join(desc_stats, by = "var") %>%
+  left_join(desc_diff, by = "var") %>%
+  mutate(across(c(All, Urban, Rural, Difference), ~ str_replace_all(.x, "-", "−"))) %>%  # true minus signs
+  select(section, label, All, Urban, Rural, Difference) %>%
+  gt(groupname_col = "section") %>%
+  cols_label(label      = "",
+             All        = html(str_c("All PUMAs<br>(N = ", format(nrow(desc_data), big.mark = ","), ")")),
+             Urban      = html(str_c("Urban<br>(N = ", format(n_grp[["Urban"]], big.mark = ","), ")")),
+             Rural      = html(str_c("Rural<br>(N = ", format(n_grp[["Rural"]], big.mark = ","), ")")),
+             Difference = html("Difference<br>(Rural − Urban)")) %>%
+  cols_width(label ~ pct(31), All ~ pct(18.5), Urban ~ pct(18.5), Rural ~ pct(18.5),
+             Difference ~ pct(13.5)) %>%
+  cols_align(align = "left", columns = label) %>%
+  cols_align(align = "center", columns = c(All, Urban, Rural, Difference)) %>%
+  tab_style(style = cell_text(whitespace = "nowrap"),
+            locations = cells_body(columns = c(All, Urban, Rural, Difference))) %>%
+  tab_style(style = cell_text(indent = px(14)), locations = cells_body(columns = label)) %>%
+  tab_style(style = cell_text(style = "italic"), locations = cells_row_groups()) %>%
+  tab_header(title = md(str_c("**", tab_no[["descriptives"]], "** Descriptive Statistics for PUMAs, 2022–2024"))) %>%
+  tab_source_note(md(str_c(
+    "*Note:* Values are means with standard deviations in parentheses. Rural PUMAs are those where ",
+    "more than half of the population lives in non-metro tracts. Prison exposure is shown in raw units. ",
+    "Differences tested with two-sample t-tests: \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001."))) %>%
+  rlang::exec(tab_options, ., !!!desc_opts)
+
+tab_desc
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/descriptives.png")
+gtsave(tab_desc, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+```{r}
+#| label: prison-totals
+# Total number of open prisons in each group (for the text or the table note)
+desc_data %>%
+  group_by(group) %>%
+  summarise(total_prisons = sum(num_prisons_in_puma)) %>%
+  bind_rows(tibble(group = "All", total_prisons = sum(desc_data$num_prisons_in_puma)))
+```
+
+# Models
+
+```{r}
+#| label: fit-models
+# Every model in the paper: national OLS and the exposure × rural interaction
+#  - full sample: every outcome and decay distance (main text + appendix A1)
+#  - checks at h = check_h (appendix A2): without influential PUMAs (Cook's distance > 4/N)
+#    and without the 1% most exposed PUMAs
+# Table numbers come from tab_no ("Table X." if not listed there).
+models <- expand_grid(y = names(outcomes), decay, sample = "full") %>%
+  bind_rows(expand_grid(y = names(outcomes), filter(decay, h == check_h),
+                        sample = c("cooks", "trim"))) %>%
+  mutate(
+    key    = str_c(if_else(y == "overdose_rate_2022_2024", "overdose", "divorce"), "_h", h,
+                   if_else(sample == "full", "", str_c("_", sample))),
+    ols_no = coalesce(unname(tab_no[str_c("ols_", key)]), "Table X."),
+    int_no = coalesce(unname(tab_no[str_c("int_", key)]), "Table X."),
+    f_ols  = str_c(y, " ~ ", x, " + ", ctrl_str[y]),
+    f_int  = str_c(y, " ~ ", x, " * rural + ", ctrl_str[y]),
+    # sample of each model. Cook's distance comes from the same model fit by lm with state
+    # dummies (same coefficients as feols with state fixed effects); NaN (leverage 1) is kept
+    data_ols = pmap(list(y, x, sample, f_ols), ~ {
+      d <- model_data[[..1]]
+      if (..3 == "trim")  d <- d[d[[..2]] <= quantile(d[[..2]], 0.99), ]
+      if (..3 == "cooks") d <- d[replace_na(cooks.distance(lm(as.formula(str_c(..4, " + factor(state_fips)")),
+                                                             data = d)) <= 4 / nrow(d), TRUE), ]
+      d
+    }),
+    data_int = pmap(list(y, x, sample, f_int), ~ {
+      d <- model_data[[..1]]
+      if (..3 == "trim")  d <- d[d[[..2]] <= quantile(d[[..2]], 0.99), ]
+      if (..3 == "cooks") d <- d[replace_na(cooks.distance(lm(as.formula(str_c(..4, " + factor(state_fips)")),
+                                                             data = d)) <= 4 / nrow(d), TRUE), ]
+      d
+    }),
+    ols = map2(f_ols, data_ols, ~ feols(as.formula(str_c(.x, " | state_fips")),
+                                        data = .y, cluster = ~state_fips)),
+    int = map2(f_int, data_int, ~ feols(as.formula(str_c(.x, " | state_fips")),
+                                        data = .y, cluster = ~state_fips)),
+    # prison slope within urban (0) and rural (1) PUMAs
+    slopes = pmap(list(int, x, data_int), ~ avg_slopes(..1, variables = ..2, by = "rural",
+                                                       newdata = ..3) %>%
+                    as_tibble() %>%
+                    select(rural, estimate, std.error, p.value, conf.low, conf.high))
+  )
+
+# check the numbers and the samples
+models %>% transmute(key, ols_no, int_no,
+                     n_ols = map_int(ols, nobs), n_int = map_int(int, nobs))
+```
+
+```{r}
+#| label: build-ols-tables
+# One table per model in `models`: national OLS with state fixed effects
+ols_tabs <- pmap(list(models$ols, models$x, models$h, models$y, models$ols_no, models$sample), ~ {
+  m   <- ..1
+  xx  <- ..2
+  hh  <- ..3
+  yy  <- ..4
+  no  <- ..5
+  smp <- ..6
+
+  # main-text table (h = 10 km, full sample) or appendix table
+  is_main <- hh == 10 & smp == "full"
+  oc      <- if_else(yy == "overdose_rate_2022_2024", "overdose", "divorce")
+
+  # extra sentence for the check samples (appendix A2)
+  n_drop   <- nrow(model_data[[yy]]) - nobs(m)
+  smp_note <- case_when(
+    smp == "cooks" ~ str_c(" Excludes ", n_drop, " influential PUMAs (Cook's distance > 4/N in the same model ",
+                           "on the full sample)."),
+    smp == "trim"  ~ str_c(" Excludes the ", n_drop, " PUMAs (1%) with the highest exposure at h = ", hh,
+                           " km."),
+    TRUE           ~ "")
+
+  lab <- c(set_names(str_c("Prison exposure, h = ", hh, " km (per 1 SD)"), xx), ctrl_lab)
+
+  tidy(m, conf.int = TRUE) %>%
+    mutate(label = lab[term],
+           order = match(term, names(lab))) %>%
+    arrange(order) %>%
+    mutate(stars = case_when(p.value < 0.001 ~ "***", p.value < 0.01 ~ "**",
+                             p.value < 0.05 ~ "*", TRUE ~ ""),
+           small = abs(estimate) < 0.01,
+           coef  = str_c(if_else(small, sprintf("%.4f", estimate), sprintf("%.3f", estimate)), stars),
+           se    = if_else(small, sprintf("%.4f", std.error), sprintf("%.3f", std.error)),
+           p     = if_else(p.value < 0.001, "< 0.001", sprintf("%.3f", p.value)),
+           # CI bounds: 3 decimals, 4 for small rows, 5 if a bound would round to 0.0000
+           lo    = case_when(small & round(conf.low, 4) == 0  ~ sprintf("%.5f", conf.low),
+                             small                            ~ sprintf("%.4f", conf.low),
+                             TRUE                             ~ sprintf("%.3f", conf.low)),
+           hi    = case_when(small & round(conf.high, 4) == 0 ~ sprintf("%.5f", conf.high),
+                             small                            ~ sprintf("%.4f", conf.high),
+                             TRUE                             ~ sprintf("%.3f", conf.high)),
+           ci    = str_c("[", lo, ", ", hi, "]")) %>%
+    select(label, coef, se, p, ci) %>%
+    mutate(across(everything(), ~ replace_na(.x, ""))) %>%
+    gt() %>%
+    cols_label(label = "", coef = "Coefficient", se = "SE", p = "p", ci = "95% CI") %>%
+    cols_width(label ~ pct(40), coef ~ pct(15), se ~ pct(11), p ~ pct(11), ci ~ pct(23)) %>%
+    cols_align(align = "center", columns = c(coef, se, p, ci)) %>%
+    tab_style(style = cell_text(whitespace = "nowrap"),
+              locations = cells_body(columns = c(coef, se, p, ci))) %>%
+    tab_header(title = md(str_c("**", no, "** OLS Estimates of Prison Exposure and ",
+                                outcome_short[yy], " (h = ", hh, " km)", sample_title[[smp]]))) %>%
+    tab_source_note(md(if_else(
+      is_main,
+      str_c("*Note:* Outcome: ", outcome_note[yy], ". N = ", format(nobs(m), big.mark = ","),
+            " PUMAs. OLS with state fixed effects. ",
+            "Standard errors clustered by state. Prison exposure is standardized (mean 0, SD 1). ",
+            "Racial and ethnic shares are relative to the non-Hispanic White share. ",
+            "\\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001."),
+      # appendix: short note pointing to the main-text table
+      str_c("*Note:* Same model as ", str_remove(tab_no[[str_c("ols_", oc, "_h10")]], "\\.$"),
+            if_else(hh == 10, "", str_c(", with h = ", hh, " km")), ". N = ",
+            format(nobs(m), big.mark = ","), " PUMAs.", smp_note,
+            " \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001.")))) %>%
+    rlang::exec(tab_options, ., !!!(if (is_main) reg_opts else app_opts))
+}) %>%
+  set_names(models$key)
+```
+
+```{r}
+#| label: build-int-tables
+# One table per model in `models`: exposure × rural interaction
+int_tabs <- pmap(list(models$int, models$slopes, models$x, models$h, models$y, models$int_no,
+                      models$sample), ~ {
+  m   <- ..1
+  slp <- ..2
+  xx  <- ..3
+  hh  <- ..4
+  yy  <- ..5
+  no  <- ..6
+  smp <- ..7
+
+  # main-text table (h = 10 km, full sample) or full table for GitHub (short note, compact rows)
+  is_main <- hh == 10 & smp == "full"
+  oc      <- if_else(yy == "overdose_rate_2022_2024", "overdose", "divorce")
+
+  # extra sentence for the check samples (appendix A2)
+  n_drop   <- nrow(model_data[[yy]]) - nobs(m)
+  smp_note <- case_when(
+    smp == "cooks" ~ str_c(" Excludes ", n_drop, " influential PUMAs (Cook's distance > 4/N in the same model ",
+                           "on the full sample)."),
+    smp == "trim"  ~ str_c(" Excludes the ", n_drop, " PUMAs (1%) with the highest exposure at h = ", hh,
+                           " km."),
+    TRUE           ~ "")
+
+  # exposure, rural dummy and interaction first, then the controls
+  lab <- c(set_names(str_c("Prison exposure, h = ", hh, " km (per 1 SD)"), xx),
+           rural = "Rural PUMA (1 = rural)",
+           set_names("Exposure × rural", str_c(xx, ":rural")),
+           ctrl_lab)
+
+  coef_rows <- tidy(m, conf.int = TRUE) %>%
+    mutate(label = lab[term],
+           order = match(term, names(lab))) %>%
+    arrange(order) %>%
+    select(label, estimate, std.error, p.value, conf.low, conf.high)
+
+  slope_rows <- slp %>%
+    mutate(label = if_else(rural == 1, "Rural PUMAs", "Urban PUMAs")) %>%
+    arrange(desc(label)) %>%                                   # urban first
+    select(label, estimate, std.error, p.value, conf.low, conf.high)
+
+  bind_rows(coef_rows  %>% mutate(panel = "coef"),
+            slope_rows %>% mutate(panel = "slope")) %>%
+    mutate(stars = case_when(p.value < 0.001 ~ "***", p.value < 0.01 ~ "**",
+                             p.value < 0.05 ~ "*", TRUE ~ ""),
+           small = abs(estimate) < 0.01,
+           coef  = str_c(if_else(small, sprintf("%.4f", estimate), sprintf("%.3f", estimate)), stars),
+           se    = if_else(small, sprintf("%.4f", std.error), sprintf("%.3f", std.error)),
+           p     = if_else(p.value < 0.001, "< 0.001", sprintf("%.3f", p.value)),
+           lo    = case_when(small & round(conf.low, 4) == 0  ~ sprintf("%.5f", conf.low),
+                             small                            ~ sprintf("%.4f", conf.low),
+                             TRUE                             ~ sprintf("%.3f", conf.low)),
+           hi    = case_when(small & round(conf.high, 4) == 0 ~ sprintf("%.5f", conf.high),
+                             small                            ~ sprintf("%.4f", conf.high),
+                             TRUE                             ~ sprintf("%.3f", conf.high)),
+           ci    = str_c("[", lo, ", ", hi, "]")) %>%
+    select(panel, label, coef, se, p, ci) %>%
+    # heading row for the slope panel
+    add_row(panel = "slope", label = "Prison slope by group", coef = "", se = "", p = "", ci = "",
+            .before = which(.$panel == "slope")[1]) %>%
+    mutate(across(everything(), ~ replace_na(.x, ""))) %>%
+    gt() %>%
+    cols_hide(panel) %>%
+    cols_label(label = "", coef = "Coefficient", se = "SE", p = "p", ci = "95% CI") %>%
+    cols_width(label ~ pct(40), coef ~ pct(15), se ~ pct(11), p ~ pct(11), ci ~ pct(23)) %>%
+    cols_align(align = "center", columns = c(coef, se, p, ci)) %>%
+    tab_style(style = cell_text(whitespace = "nowrap"),
+              locations = cells_body(columns = c(coef, se, p, ci))) %>%
+    tab_header(title = md(str_c("**", no, "** Prison Exposure and ", outcome_short[yy],
+                                " in Urban and Rural PUMAs (h = ", hh, " km)", sample_title[[smp]]))) %>%
+    tab_style(style = cell_text(style = "italic"),
+              locations = cells_body(columns = label, rows = label == "Prison slope by group")) %>%
+    tab_style(style = cell_text(indent = px(15)),
+              locations = cells_body(columns = label, rows = label %in% c("Urban PUMAs", "Rural PUMAs"))) %>%
+    # line above the group-slope panel
+    tab_style(style = cell_borders(sides = "top", color = "black", weight = px(1)),
+              locations = cells_body(rows = label == "Prison slope by group")) %>%
+    tab_source_note(md(if_else(
+      is_main,
+      str_c("*Note:* Outcome: ", outcome_note[yy], ". N = ", format(nobs(m), big.mark = ","),
+            " PUMAs. OLS with state fixed effects and an ",
+            "exposure × rural interaction. Rural PUMAs: more than half of the population lives in non-metro tracts. ",
+            "Group slopes are the association between exposure and the outcome within urban and rural PUMAs; ",
+            "the exposure × rural coefficient is their difference. Standard errors clustered by state. ",
+            "Prison exposure is standardized (mean 0, SD 1). Racial and ethnic shares are relative to the ",
+            "non-Hispanic White share. \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001."),
+      # appendix: short note pointing to the main-text table
+      str_c("*Note:* Same model as ", str_remove(tab_no[[str_c("int_", oc, "_h10")]], "\\.$"),
+            if_else(hh == 10, "", str_c(", with h = ", hh, " km")), ". N = ",
+            format(nobs(m), big.mark = ","), " PUMAs.", smp_note,
+            " \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001.")))) %>%
+    rlang::exec(tab_options, ., !!!(if (is_main) reg_opts else app_opts))
+}) %>%
+  set_names(models$key)
+```
+
+# Main tables (h = 10 km)
+
+## Table 3. OLS, overdose
+
+```{r}
+#| label: tbl-ols-overdose-h10
+ols_tabs$overdose_h10
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_overdose_h10.png")
+gtsave(ols_tabs$overdose_h10, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+## Table 5. Interaction, overdose
+
+```{r}
+#| label: tbl-int-overdose-h10
+int_tabs$overdose_h10
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_overdose_h10.png")
+gtsave(int_tabs$overdose_h10, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+## Table 6. OLS, divorce
+
+```{r}
+#| label: tbl-ols-divorce-h10
+ols_tabs$divorce_h10
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_divorce_h10.png")
+gtsave(ols_tabs$divorce_h10, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+## Table 7. Interaction, divorce
+
+```{r}
+#| label: tbl-int-divorce-h10
+int_tabs$divorce_h10
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_divorce_h10.png")
+gtsave(int_tabs$divorce_h10, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+# Appendix A1. Alternative decay distances
+
+```{r}
+#| label: summary-estimates
+# The key estimates from every model, one row per estimate (used by Tables 8–10):
+# prison exposure (OLS), and the urban slope, rural slope and their difference (interaction)
+est_long <- models %>%
+  mutate(oc    = if_else(y == "overdose_rate_2022_2024", "overdose", "divorce"),
+         n_ols = map_int(ols, nobs),
+         n_int = map_int(int, nobs),
+         r_ols = map2(ols, x, ~ tidy(.x, conf.int = TRUE) %>%
+                        filter(term == .y) %>%
+                        mutate(row = "Prison exposure")),
+         r_int = map2(int, x, ~ tidy(.x, conf.int = TRUE) %>%
+                        filter(term == str_c(.y, ":rural")) %>%
+                        mutate(row = "Difference (exposure × rural)")),
+         r_slp = map(slopes, ~ .x %>%
+                       mutate(row = if_else(rural == 1, "Slope, rural PUMAs", "Slope, urban PUMAs")))) %>%
+  select(oc, h, sample, n_ols, n_int, r_ols, r_int, r_slp) %>%
+  pivot_longer(c(r_ols, r_int, r_slp), names_to = "model", values_to = "est") %>%
+  mutate(model = if_else(model == "r_ols", "ols", "int"),
+         est   = map(est, ~ select(.x, row, estimate, std.error, p.value, conf.low, conf.high))) %>%
+  unnest(est) %>%
+  # same number format as the model tables
+  mutate(stars = case_when(p.value < 0.001 ~ "***", p.value < 0.01 ~ "**",
+                           p.value < 0.05 ~ "*", TRUE ~ ""),
+         small = abs(estimate) < 0.01,
+         coef  = str_c(if_else(small, sprintf("%.4f", estimate), sprintf("%.3f", estimate)), stars),
+         lo    = case_when(small & round(conf.low, 4) == 0  ~ sprintf("%.5f", conf.low),
+                           small                            ~ sprintf("%.4f", conf.low),
+                           TRUE                             ~ sprintf("%.3f", conf.low)),
+         hi    = case_when(small & round(conf.high, 4) == 0 ~ sprintf("%.5f", conf.high),
+                           small                            ~ sprintf("%.4f", conf.high),
+                           TRUE                             ~ sprintf("%.3f", conf.high)),
+         ci    = str_c("[", lo, ", ", hi, "]"),
+         across(c(coef, ci), ~ str_replace_all(.x, "-", "−")))   # true minus signs
+
+# overdose and divorce side by side
+est_wide <- est_long %>%
+  select(oc, h, sample, model, row, coef, ci) %>%
+  pivot_wider(names_from = oc, values_from = c(coef, ci))
+
+# sample sizes for the notes
+n_full <- est_long %>%
+  filter(sample == "full") %>%
+  distinct(oc, n_ols) %>%
+  deframe()
+```
+
+## Table 8. OLS, all decay distances
+
+```{r}
+#| label: tbl-summary-ols
+tab_sum_ols <- est_wide %>%
+  filter(sample == "full", model == "ols") %>%
+  arrange(h) %>%
+  transmute(h_lab = if_else(h == 10, "10 km (main model)", str_c(h, " km")),
+            coef_overdose, ci_overdose, coef_divorce, ci_divorce) %>%
+  gt() %>%
+  cols_label(h_lab = "Decay distance (h)",
+             coef_overdose = "Coefficient", ci_overdose = "95% CI",
+             coef_divorce  = "Coefficient", ci_divorce  = "95% CI") %>%
+  tab_spanner(label = "Overdose deaths per 100,000", columns = c(coef_overdose, ci_overdose)) %>%
+  tab_spanner(label = "% divorced in the past year", columns = c(coef_divorce, ci_divorce)) %>%
+  cols_width(h_lab ~ pct(24), coef_overdose ~ pct(15), ci_overdose ~ pct(23),
+             coef_divorce ~ pct(15), ci_divorce ~ pct(23)) %>%
+  cols_align(align = "center", columns = -h_lab) %>%
+  tab_style(style = cell_text(whitespace = "nowrap"), locations = cells_body(columns = -h_lab)) %>%
+  tab_style(style = cell_borders(sides = "bottom", color = "black", weight = px(1)),
+            locations = cells_column_spanners()) %>%
+  tab_header(title = md(str_c("**", tab_no[["summary_ols"]], "** Prison Exposure Coefficients ",
+                              "across Decay Distances: OLS Models"))) %>%
+  tab_source_note(md(str_c(
+    "*Note:* Each row is a separate OLS model with all controls and state fixed effects, as in ",
+    str_remove(tab_no[["ols_overdose_h10"]], "\\.$"), " and ", str_remove(tab_no[["ols_divorce_h10"]], "\\.$"),
+    "; only the prison exposure coefficient (per 1 SD) is shown. Standard errors clustered by state. ",
+    "N = ", format(n_full[["overdose"]], big.mark = ","), " PUMAs (overdose) and ",
+    format(n_full[["divorce"]], big.mark = ","), " PUMAs (divorce, % of ever-married adults divorced in the ",
+    "past year). Full tables: ", repo_url, ". \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001."))) %>%
+  rlang::exec(tab_options, ., !!!app_opts)
+
+tab_sum_ols
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/summary_ols.png")
+gtsave(tab_sum_ols, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+## Table 9. Interaction, all decay distances
+
+```{r}
+#| label: tbl-summary-int
+int_rows <- c("Slope, urban PUMAs", "Slope, rural PUMAs", "Difference (exposure × rural)")
+
+tab_sum_int <- est_wide %>%
+  filter(sample == "full", model == "int") %>%
+  arrange(h, match(row, int_rows)) %>%
+  transmute(h_grp = if_else(h == 10, "h = 10 km (main model)", str_c("h = ", h, " km")),
+            row, coef_overdose, ci_overdose, coef_divorce, ci_divorce) %>%
+  gt(groupname_col = "h_grp") %>%
+  cols_label(row = "",
+             coef_overdose = "Coefficient", ci_overdose = "95% CI",
+             coef_divorce  = "Coefficient", ci_divorce  = "95% CI") %>%
+  tab_spanner(label = "Overdose deaths per 100,000", columns = c(coef_overdose, ci_overdose)) %>%
+  tab_spanner(label = "% divorced in the past year", columns = c(coef_divorce, ci_divorce)) %>%
+  cols_width(row ~ pct(30), coef_overdose ~ pct(14), ci_overdose ~ pct(21),
+             coef_divorce ~ pct(14), ci_divorce ~ pct(21)) %>%
+  cols_align(align = "center", columns = -row) %>%
+  tab_style(style = cell_text(whitespace = "nowrap"), locations = cells_body(columns = -row)) %>%
+  tab_style(style = cell_text(indent = px(14)), locations = cells_body(columns = row)) %>%
+  tab_style(style = cell_text(style = "italic"), locations = cells_row_groups()) %>%
+  tab_style(style = cell_borders(sides = "bottom", color = "black", weight = px(1)),
+            locations = cells_column_spanners()) %>%
+  tab_header(title = md(str_c("**", tab_no[["summary_int"]], "** Prison Exposure in Urban and Rural ",
+                              "PUMAs across Decay Distances: Interaction Models"))) %>%
+  tab_source_note(md(str_c(
+    "*Note:* Each panel is a separate OLS model with an exposure × rural interaction, all controls and ",
+    "state fixed effects, as in ", str_remove(tab_no[["int_overdose_h10"]], "\\.$"), " and ",
+    str_remove(tab_no[["int_divorce_h10"]], "\\.$"), ". Slopes are the association between exposure ",
+    "(per 1 SD) and the outcome within urban and rural PUMAs; the difference is the exposure × rural ",
+    "coefficient. Standard errors clustered by state. N as in ", str_remove(tab_no[["summary_ols"]], "\\.$"),
+    ". Full tables: ", repo_url, ". \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001."))) %>%
+  rlang::exec(tab_options, ., !!!desc_opts)
+
+tab_sum_int
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/summary_int.png")
+gtsave(tab_sum_int, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+# Appendix A2. Model checks
+
+## Table 10. Model checks (h = 10 km)
+
+```{r}
+#| label: tbl-summary-checks
+check_rows <- c("OLS: prison exposure", "Interaction: slope, urban PUMAs",
+                "Interaction: slope, rural PUMAs", "Interaction: difference", "PUMAs (OLS / interaction)")
+sample_grp <- c(full  = "Full sample (main models)",
+                cooks = "Excluding influential PUMAs (Cook's distance > 4/N)",
+                trim  = "Excluding the 1% most exposed PUMAs")
+
+# number of PUMAs in each model, shown as a row in each panel
+n_rows <- est_long %>%
+  filter(h == check_h) %>%
+  distinct(oc, sample, n_ols, n_int) %>%
+  mutate(cell = str_c(format(n_ols, big.mark = ","), " / ", format(n_int, big.mark = ","))) %>%
+  select(oc, sample, cell) %>%
+  pivot_wider(names_from = oc, values_from = cell, names_prefix = "coef_") %>%
+  mutate(row_lab = "PUMAs (OLS / interaction)", ci_overdose = "", ci_divorce = "")
+
+tab_sum_checks <- est_wide %>%
+  filter(h == check_h) %>%
+  mutate(row_lab = case_when(model == "ols"                ~ "OLS: prison exposure",
+                             row == "Slope, urban PUMAs"   ~ "Interaction: slope, urban PUMAs",
+                             row == "Slope, rural PUMAs"   ~ "Interaction: slope, rural PUMAs",
+                             TRUE                          ~ "Interaction: difference")) %>%
+  select(sample, row_lab, coef_overdose, ci_overdose, coef_divorce, ci_divorce) %>%
+  bind_rows(n_rows) %>%
+  arrange(match(sample, names(sample_grp)), match(row_lab, check_rows)) %>%
+  mutate(sample = sample_grp[sample]) %>%
+  gt(groupname_col = "sample") %>%
+  cols_label(row_lab = "",
+             coef_overdose = "Coefficient", ci_overdose = "95% CI",
+             coef_divorce  = "Coefficient", ci_divorce  = "95% CI") %>%
+  tab_spanner(label = "Overdose deaths per 100,000", columns = c(coef_overdose, ci_overdose)) %>%
+  tab_spanner(label = "% divorced in the past year", columns = c(coef_divorce, ci_divorce)) %>%
+  cols_width(row_lab ~ pct(32), coef_overdose ~ pct(14), ci_overdose ~ pct(20),
+             coef_divorce ~ pct(14), ci_divorce ~ pct(20)) %>%
+  cols_align(align = "center", columns = -row_lab) %>%
+  tab_style(style = cell_text(whitespace = "nowrap"), locations = cells_body(columns = -row_lab)) %>%
+  tab_style(style = cell_text(indent = px(14)), locations = cells_body(columns = row_lab)) %>%
+  tab_style(style = cell_text(style = "italic"), locations = cells_row_groups()) %>%
+  tab_style(style = cell_borders(sides = "bottom", color = "black", weight = px(1)),
+            locations = cells_column_spanners()) %>%
+  tab_header(title = md(str_c("**", tab_no[["summary_checks"]], "** Model Checks: Excluding ",
+                              "Influential and Highly Exposed PUMAs (h = ", check_h, " km)"))) %>%
+  tab_source_note(md(str_c(
+    "*Note:* Same models as ", str_remove(tab_no[["ols_overdose_h10"]], "\\.$"), "–",
+    str_remove(tab_no[["int_divorce_h10"]], "\\.$"), ", estimated on three samples. Influential PUMAs have ",
+    "Cook's distance above 4/N in the same model on the full sample. Exposure (per 1 SD) is standardized ",
+    "on the full sample. Standard errors clustered by state. Full tables: ", repo_url,
+    ". \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001."))) %>%
+  rlang::exec(tab_options, ., !!!desc_opts)
+
+tab_sum_checks
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/summary_checks.png")
+gtsave(tab_sum_checks, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+# Appendix A3. GAM: is the relationship linear?
+
+## Figure 6. GAM
+
+The OLS models assume each extra SD of exposure has the same association
+with the outcome. A generalized additive model (GAM) lets the data choose
+the shape: same controls and state fixed effects, but a smooth curve for
+exposure. If the curve is close to the dashed OLS line, the linear model
+is a fair summary. The effective degrees of freedom (edf) say how bent
+the curve is: edf ≈ 1 means a straight line.
+
+```{r}
+#| label: fig-gam
+#| fig-width: 6.5
+#| fig-height: 3.2
+x_gam <- "prison_exp_h10"   # main exposure measure
+
+gam_fits <- tibble(y = names(outcomes)) %>%
+  mutate(
+    m     = map(y, ~ mgcv::gam(as.formula(str_c(.x, " ~ s(", x_gam, ") + ", ctrl_str[.x],
+                                                " + factor(state_fips)")),
+                               data = model_data[[.x]], method = "REML")),
+    edf   = map_dbl(m, ~ summary(.x)$s.table[1, "edf"]),
+    p_s   = map_dbl(m, ~ summary(.x)$s.table[1, "p-value"]),
+    # smooth term on a grid up to the 99th percentile (only exposure changes along the grid)
+    curve = map2(m, y, ~ {
+      d    <- model_data[[.y]]
+      grid <- d %>%
+        slice(rep(1, 200)) %>%
+        mutate(!!x_gam := seq(min(d[[x_gam]]), quantile(d[[x_gam]], 0.99), length.out = 200))
+      pr   <- predict(.x, newdata = grid, type = "terms", terms = str_c("s(", x_gam, ")"), se.fit = TRUE)
+      tibble(xv = grid[[x_gam]], fit = pr$fit[, 1], se = pr$se.fit[, 1])
+    }),
+    rug   = map(y, ~ tibble(xv = model_data[[.x]][[x_gam]]) %>%
+                  filter(xv <= quantile(xv, 0.99))),
+    # OLS slope from the main model, for the dashed comparison line
+    b_ols = map_dbl(y, ~ models %>%
+                      filter(y == .x, x == x_gam, sample == "full") %>%
+                      pull(ols) %>%
+                      pluck(1) %>%
+                      coef() %>%
+                      pluck(x_gam)),
+    panel = str_c(outcomes[y], "\n(edf = ", sprintf("%.2f", edf), ", p ",
+                  if_else(p_s < 0.001, "< 0.001", str_c("= ", sprintf("%.3f", p_s))), ")"),
+    panel = factor(panel, levels = panel)
+  )
+
+gam_curves <- gam_fits %>%
+  select(panel, b_ols, curve) %>%
+  unnest(curve) %>%
+  mutate(ols_line = b_ols * xv)   # exposure has mean 0, so both lines are centered the same way
+
+fig_gam <- ggplot(gam_curves, aes(xv)) +
+  geom_hline(yintercept = 0, colour = "grey60", linewidth = 0.3) +
+  geom_ribbon(aes(ymin = fit - 1.96 * se, ymax = fit + 1.96 * se), fill = "grey85") +
+  geom_line(aes(y = fit, linetype = "GAM (95% CI shaded)"), colour = "black", linewidth = 0.7) +
+  geom_line(aes(y = ols_line, linetype = "OLS (linear)"), colour = "black", linewidth = 0.5) +
+  geom_rug(data = gam_fits %>% select(panel, rug) %>% unnest(rug), aes(x = xv),
+           inherit.aes = FALSE, sides = "b", alpha = 0.15, length = unit(0.03, "npc")) +
+  facet_wrap(~ panel, scales = "free_y") +
+  scale_linetype_manual(name = NULL, values = c("GAM (95% CI shaded)" = "solid", "OLS (linear)" = "dashed")) +
+  labs(x = "Prison exposure, h = 10 km (SD units)",
+       y = "Partial effect on outcome",
+       title   = as.expression(bquote(bold(.(fig_no[["gam"]])) ~ "Shape of the Exposure–Outcome Relationship")),
+       caption = str_c("Note: GAMs with all controls and state fixed effects; smooth term for exposure, centered. ",
+                       "Exposure axis cut at the\n99th percentile; ticks at the bottom show PUMAs. ",
+                       "edf = effective degrees of freedom (1 = straight line).")) +
+  theme_minimal(base_family = fig_font, base_size = 9) +
+  theme(plot.title          = element_text(size = 11, hjust = 0),
+        plot.title.position = "plot",
+        plot.caption        = element_text(size = 7.5, hjust = 0, colour = "grey30"),
+        plot.caption.position = "plot",
+        strip.text          = element_text(size = 9, hjust = 0),
+        legend.position     = "bottom",
+        legend.text         = element_text(size = 8),
+        panel.grid.minor    = element_blank(),
+        panel.grid.major    = element_line(colour = "grey92"))
+
+fig_gam
+
+# save: 6.5 in wide, 300 dpi (ragg measures Times New Roman correctly)
+ggsave(str_c(fig_dir, "/figure_gam.png"), fig_gam, width = 6.5, height = 3.2, units = "in",
+       dpi = 300, bg = "white", device = ragg::agg_png)
+```
+
+## Table 11. GAM summary
+
+```{r}
+#| label: tbl-gam
+# GAM summary: how bent is the exposure curve, and does it fit better than a straight line?
+gam_tab <- gam_fits %>%
+  mutate(
+    # same model with a straight line for exposure, for the AIC comparison
+    m_lin   = map(y, ~ mgcv::gam(as.formula(str_c(.x, " ~ ", x_gam, " + ", ctrl_str[.x],
+                                                  " + factor(state_fips)")),
+                                 data = model_data[[.x]], method = "REML")),
+    ref_df  = map_dbl(m, ~ summary(.x)$s.table[1, "Ref.df"]),
+    f_stat  = map_dbl(m, ~ summary(.x)$s.table[1, "F"]),
+    dev_exp = map_dbl(m, ~ summary(.x)$dev.expl),
+    d_aic   = map2_dbl(m, m_lin, ~ AIC(.x) - AIC(.y))
+  ) %>%
+  transmute(outcome = outcomes[y],
+            edf     = sprintf("%.2f", edf),
+            ref_df  = sprintf("%.2f", ref_df),
+            f_stat  = sprintf("%.2f", f_stat),
+            p       = if_else(p_s < 0.001, "< 0.001", sprintf("%.3f", p_s)),
+            dev_exp = sprintf("%.1f%%", 100 * dev_exp),
+            d_aic   = str_replace(sprintf("%.1f", d_aic), "-", "−")) %>%   # true minus sign
+  gt() %>%
+  cols_label(outcome = "", edf = "edf", ref_df = "Ref. df", f_stat = "F", p = "p",
+             dev_exp = "Deviance explained", d_aic = html("ΔAIC<br>(GAM − linear)")) %>%
+  cols_width(outcome ~ pct(30), edf ~ pct(9), ref_df ~ pct(10), f_stat ~ pct(9), p ~ pct(10),
+             dev_exp ~ pct(16), d_aic ~ pct(16)) %>%
+  cols_align(align = "center", columns = -outcome) %>%
+  tab_header(title = md(str_c("**", tab_no[["gam"]], "** Generalized Additive Models: Smooth Term for ",
+                              "Prison Exposure (h = 10 km)"))) %>%
+  tab_source_note(md(str_c(
+    "*Note:* GAMs with all controls and state fixed effects, and a smooth term for exposure (REML). ",
+    "edf = effective degrees of freedom of the smooth term (1 = straight line). F and p test the smooth ",
+    "term. ΔAIC compares the GAM with the same model with a linear exposure term; negative values mean ",
+    "the curve fits better. See ", str_remove(fig_no[["gam"]], "\\.$"), " for the shape of the curves."))) %>%
+  rlang::exec(tab_options, ., !!!app_opts)
+
+gam_tab
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/gam_summary.png")
+gtsave(gam_tab, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+# Full model tables (for GitHub, not in the paper)
+
+One table per model, with every coefficient. They are "Table X." and are
+saved as PNGs like the others, for the GitHub repository.
+
+## Other decay distances
+
+### OLS, overdose (h = 1 km)
+
+```{r}
+#| label: tbl-ols-overdose-h1
+ols_tabs$overdose_h1
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_overdose_h1.png")
+gtsave(ols_tabs$overdose_h1, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, divorce (h = 1 km)
+
+```{r}
+#| label: tbl-ols-divorce-h1
+ols_tabs$divorce_h1
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_divorce_h1.png")
+gtsave(ols_tabs$divorce_h1, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, overdose (h = 5 km)
+
+```{r}
+#| label: tbl-ols-overdose-h5
+ols_tabs$overdose_h5
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_overdose_h5.png")
+gtsave(ols_tabs$overdose_h5, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, divorce (h = 5 km)
+
+```{r}
+#| label: tbl-ols-divorce-h5
+ols_tabs$divorce_h5
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_divorce_h5.png")
+gtsave(ols_tabs$divorce_h5, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, overdose (h = 25 km)
+
+```{r}
+#| label: tbl-ols-overdose-h25
+ols_tabs$overdose_h25
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_overdose_h25.png")
+gtsave(ols_tabs$overdose_h25, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, divorce (h = 25 km)
+
+```{r}
+#| label: tbl-ols-divorce-h25
+ols_tabs$divorce_h25
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_divorce_h25.png")
+gtsave(ols_tabs$divorce_h25, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, overdose (h = 1 km)
+
+```{r}
+#| label: tbl-int-overdose-h1
+int_tabs$overdose_h1
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_overdose_h1.png")
+gtsave(int_tabs$overdose_h1, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, divorce (h = 1 km)
+
+```{r}
+#| label: tbl-int-divorce-h1
+int_tabs$divorce_h1
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_divorce_h1.png")
+gtsave(int_tabs$divorce_h1, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, overdose (h = 5 km)
+
+```{r}
+#| label: tbl-int-overdose-h5
+int_tabs$overdose_h5
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_overdose_h5.png")
+gtsave(int_tabs$overdose_h5, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, divorce (h = 5 km)
+
+```{r}
+#| label: tbl-int-divorce-h5
+int_tabs$divorce_h5
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_divorce_h5.png")
+gtsave(int_tabs$divorce_h5, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, overdose (h = 25 km)
+
+```{r}
+#| label: tbl-int-overdose-h25
+int_tabs$overdose_h25
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_overdose_h25.png")
+gtsave(int_tabs$overdose_h25, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, divorce (h = 25 km)
+
+```{r}
+#| label: tbl-int-divorce-h25
+int_tabs$divorce_h25
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_divorce_h25.png")
+gtsave(int_tabs$divorce_h25, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+## Model checks (h = 10 km)
+
+### OLS, overdose, without influential PUMAs
+
+```{r}
+#| label: tbl-ols-overdose-h10-cooks
+ols_tabs$overdose_h10_cooks
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_overdose_h10_cooks.png")
+gtsave(ols_tabs$overdose_h10_cooks, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, divorce, without influential PUMAs
+
+```{r}
+#| label: tbl-ols-divorce-h10-cooks
+ols_tabs$divorce_h10_cooks
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_divorce_h10_cooks.png")
+gtsave(ols_tabs$divorce_h10_cooks, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, overdose, without the 1% most exposed PUMAs
+
+```{r}
+#| label: tbl-ols-overdose-h10-trim
+ols_tabs$overdose_h10_trim
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_overdose_h10_trim.png")
+gtsave(ols_tabs$overdose_h10_trim, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### OLS, divorce, without the 1% most exposed PUMAs
+
+```{r}
+#| label: tbl-ols-divorce-h10-trim
+ols_tabs$divorce_h10_trim
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/ols_divorce_h10_trim.png")
+gtsave(ols_tabs$divorce_h10_trim, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, overdose, without influential PUMAs
+
+```{r}
+#| label: tbl-int-overdose-h10-cooks
+int_tabs$overdose_h10_cooks
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_overdose_h10_cooks.png")
+gtsave(int_tabs$overdose_h10_cooks, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, divorce, without influential PUMAs
+
+```{r}
+#| label: tbl-int-divorce-h10-cooks
+int_tabs$divorce_h10_cooks
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_divorce_h10_cooks.png")
+gtsave(int_tabs$divorce_h10_cooks, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, overdose, without the 1% most exposed PUMAs
+
+```{r}
+#| label: tbl-int-overdose-h10-trim
+int_tabs$overdose_h10_trim
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_overdose_h10_trim.png")
+gtsave(int_tabs$overdose_h10_trim, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+
+### Interaction, divorce, without the 1% most exposed PUMAs
+
+```{r}
+#| label: tbl-int-divorce-h10-trim
+int_tabs$divorce_h10_trim
+
+# save: 6.5 in wide, 300 dpi
+png_path <- str_c(tab_dir, "/int_divorce_h10_trim.png")
+gtsave(int_tabs$divorce_h10_trim, png_path, vwidth = 660, zoom = 3.125, expand = 0)
+image_read(png_path) %>%
+  image_trim() %>%
+  image_border("white", "40x40") %>%
+  image_resize("1950x") %>%
+  image_write(png_path, format = "png", density = "300x300")
+```
+

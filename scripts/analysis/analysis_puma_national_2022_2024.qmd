@@ -112,6 +112,40 @@ puma_df  <- puma_df  %>% filter(!state_fips %in% c("02", "15"))
 
 ```
 
+```{r}
+#| label: race-shares-build
+#| eval: false
+# Run once by hand: racial/ethnic shares by PUMA from the IPUMS microdata (2022–2024 pooled).
+# Same population as the other ACS controls: people in institutions (GQTYPE 1–4, incl. prisons) are excluded.
+# Change the path if your IPUMS file is saved somewhere else.
+race_puma <- read_csv("data/raw/data_ipums_2022_2024.csv",
+                      col_select = c(STATEFIP, PUMA, GQTYPE, RACE, HISPAN, PERWT)) %>%
+  filter(!GQTYPE %in% c(1, 2, 3, 4)) %>%
+  mutate(GEOID20 = sprintf("%02d%05d", as.integer(STATEFIP), as.integer(PUMA))) %>%
+  group_by(GEOID20) %>%
+  summarise(pct_white_nh = 100 * weighted.mean(RACE == 1 & HISPAN == 0, PERWT),          # non-Hispanic White (reference)
+            pct_black    = 100 * weighted.mean(RACE == 2 & HISPAN == 0, PERWT),          # non-Hispanic Black
+            pct_hispanic = 100 * weighted.mean(HISPAN %in% 1:4, PERWT),                  # Hispanic, any race
+            pct_asian    = 100 * weighted.mean(RACE %in% 4:6 & HISPAN == 0, PERWT),      # non-Hispanic Asian
+            .groups = "drop") %>%
+  # non-Hispanic other races (incl. American Indian/Alaska Native and multiracial)
+  mutate(pct_other_race = 100 - pct_white_nh - pct_black - pct_hispanic - pct_asian)
+
+write_csv(race_puma, "data/final/puma_race_2022_2024.csv")
+```
+
+```{r}
+#| label: race-shares-join
+# Add the racial/ethnic shares (made in race-shares-build) to the PUMA data
+race_puma <- read_csv("data/final/puma_race_2022_2024.csv",
+                      col_types = cols(GEOID20 = col_character()))
+
+puma_geo <- puma_geo %>% left_join(race_puma, by = "GEOID20")
+puma_df  <- puma_df  %>% left_join(race_puma, by = "GEOID20")
+
+sum(is.na(puma_df$pct_black))   # should be 0
+```
+
 # DESCRIPTIVES
 
 ## Summary statistics
@@ -138,6 +172,73 @@ puma_df %>%
   tab_header(title = "Summary statistics, PUMAs (2022–2024)")
 
 table(puma_df$prison_present_in_puma, useNA = "ifany")  #PUMAs with/without a prison inside
+```
+
+```{r}
+#| label: tbl-exposure-coverage
+# Distribution and coverage of the distance-decay exposure measures (raw units)
+exp_h <- c(prison_exp_h1 = 1, prison_exp_h5 = 5, prison_exp_h10 = 10, prison_exp_h25 = 25)
+
+# puma_df is already the analysis sample (lower 48, 2,447 PUMAs); model_data is only made later, in p4-setup
+exp_cov <- puma_df %>%
+  select(GEOID20, all_of(names(exp_h))) %>%
+  pivot_longer(-GEOID20, names_to = "x", values_to = "exposure") %>%
+  mutate(h = exp_h[x]) %>%
+  group_by(h) %>%
+  summarise(mean     = mean(exposure),
+            sd       = sd(exposure),
+            median   = median(exposure),
+            p99      = quantile(exposure, 0.99),
+            max      = max(exposure),
+            # equivalent of at least one prison within h, 2h and 3h km of the average resident
+            n_h      = sum(exposure >= exp(-1)),
+            share_h  = mean(exposure >= exp(-1)),
+            n_2h     = sum(exposure >= exp(-2)),
+            share_2h = mean(exposure >= exp(-2)),
+            n_3h     = sum(exposure >= exp(-3)),
+            share_3h = mean(exposure >= exp(-3)),
+            .groups  = "drop") %>%
+  mutate(measure   = str_c("h = ", h, " km"),
+         within_h  = str_c(format(n_h,  big.mark = ","), " (", sprintf("%.1f", 100 * share_h),  "%)"),
+         within_2h = str_c(format(n_2h, big.mark = ","), " (", sprintf("%.1f", 100 * share_2h), "%)"),
+         within_3h = str_c(format(n_3h, big.mark = ","), " (", sprintf("%.1f", 100 * share_3h), "%)"))
+
+exp_cov %>%
+  select(measure, mean, sd, median, p99, max, within_h, within_2h, within_3h) %>%
+  gt() %>%
+  fmt_number(columns = c(mean, sd, median, p99, max), decimals = 2) %>%
+  cols_label(measure = "", mean = "Mean", sd = "SD", median = "Median", p99 = "99th pct.",
+             max = "Max",
+             within_h  = html("Within <i>h</i> km"),
+             within_2h = html("Within 2<i>h</i> km"),
+             within_3h = html("Within 3<i>h</i> km")) %>%
+  tab_spanner(label = "Distribution", columns = c(mean, sd, median, p99, max)) %>%
+  tab_spanner(label = "PUMAs with ≥ 1 prison-equivalent, N (%)",
+              columns = c(within_h, within_2h, within_3h)) %>%
+  cols_align(align = "center", columns = -measure) %>%
+  tab_header(title = md("**Table X.** Distribution and coverage of the prison exposure measures")) %>%
+  tab_source_note(md(str_c(
+    "*Note:* Exposure in raw units, N = ", format(nrow(puma_df), big.mark = ",")
+    ))) %>%
+  opt_table_font(font = "Times New Roman") %>%
+  tab_options(
+    heading.align                     = "left",
+    table.font.size                   = px(14),
+    table.border.top.color            = "black",
+    table.border.top.width            = px(2),
+    table.border.bottom.color         = "black",
+    table.border.bottom.width         = px(2),
+    heading.border.bottom.color       = "black",
+    heading.border.bottom.width       = px(1),
+    column_labels.border.top.color    = "black",
+    column_labels.border.bottom.color = "black",
+    column_labels.border.bottom.width = px(1),
+    table_body.border.bottom.color    = "black",
+    table_body.border.bottom.width    = px(1),
+    table_body.hlines.color           = "transparent",
+    data_row.padding                  = px(3),
+    source_notes.font.size            = px(12)
+  )
 ```
 
 ## Maps
@@ -675,7 +776,7 @@ exposures <- c(
 ctrl_geo  <- c("log_pop_density", "pct_pop_nonmetro", "log_pop")
 ctrl_econ <- c("pct_unemployed", "log_medhhinc")
 ctrl_educ <- c("pct_bachelors_plus")
-ctrl_race <- c("pct_nonwhite")
+ctrl_race <- c("pct_black", "pct_hispanic", "pct_asian", "pct_other_race")   # non-Hispanic White is the reference
 ctrl_religion <-c("pct_religious")
 ctrl_all  <- c(ctrl_geo, ctrl_econ, ctrl_educ, ctrl_race)
 ctrl_all_div  <- c(ctrl_geo, ctrl_econ, ctrl_educ, ctrl_race, ctrl_religion)
@@ -806,6 +907,24 @@ models_od <- all_models %>%
   set_names(specs_od$spec)
 
 etable(models_od, fitstat = ~ r2 + n, digits = 3)
+```
+
+```{r}
+# overdose sample without the 1% most exposed PUMAs (h = 10 km)
+od_trim <- model_data[["overdose_rate_2022_2024"]] %>%
+  filter(prison_exp_h10 <= quantile(prison_exp_h10, 0.99))
+
+nrow(od_trim)   # PUMAs left (should be about 2,422)
+
+# same formulas as the full-sample models, refitted on the trimmed sample
+models_od_trim <- all_models %>%
+  filter(y == "overdose_rate_2022_2024", x == "prison_exp_h10") %>%
+  mutate(model_trim = map(formula, ~ feols(as.formula(.x), data = od_trim,
+                                           cluster = ~state_fips))) %>%
+  pull(model_trim) %>%
+  set_names(specs_od$spec)
+
+etable(models_od_trim, fitstat = ~ r2 + n, digits = 3)
 ```
 
 Number of prisons in the PUMA:
@@ -983,7 +1102,10 @@ ctrl_names <- c(log_pop_density      = "Log population density",
                 pct_unemployed       = "% unemployed",
                 log_medhhinc         = "Log median household income",
                 pct_bachelors_plus   = "% bachelor's degree or higher",
-                pct_nonwhite         = "% non-white",
+                pct_black            = "% non-Hispanic Black",
+                pct_hispanic         = "% Hispanic",
+                pct_asian            = "% non-Hispanic Asian",
+                pct_other_race       = "% other race",
                 pct_religious        = "% religious adherents (all)",
                 pct_evangelical      = "% evangelical Protestant",
                 pct_catholic         = "% Catholic",
@@ -1189,12 +1311,20 @@ local_long %>%
   theme_minimal()
 ```
 
-Both distributions are skewed to the right, even on a square-root scale, which confirms the issue identified earlier: very few PUMAs have high exposure on the very local measures, especially h = 1 km (however, this is expected, because at h = 1 km exposure falls off so quickly with distance)
+Both distributions are skewed to the right, even on a square-root scale,
+which confirms the issue identified earlier: very few PUMAs have high
+exposure on the very local measures, especially h = 1 km (however, this
+is expected, because at h = 1 km exposure falls off so quickly with
+distance)
 
 ```{r}
 #| label: fig-exposure-scatter-all
 #| fig-width: 12
 #| fig-height: 6.5
+
+# decay measures and their labels (h = 1, 5, 10, 25 km)
+h_vars <- c(prison_exp_h1  = "h = 1 km",  prison_exp_h5  = "h = 5 km",
+            prison_exp_h10 = "h = 10 km", prison_exp_h25 = "h = 25 km")
 
 all_long <- model_data %>%
   imap_dfr(~ .x %>%
@@ -1215,10 +1345,15 @@ ggplot(all_long, aes(exposure, value_y)) +
   theme_minimal()
 ```
 
-The relationship between prison exposure and divorce can be described as linear. Even though the straight and smoothed lines diverge for some of the exposure measures, the relationship becomes more linear once the GAM accounts for the controls.
+The relationship between prison exposure and divorce can be described as
+linear. Even though the straight and smoothed lines diverge for some of
+the exposure measures, the relationship becomes more linear once the GAM
+accounts for the controls.
 
-The relationship between prison exposure and overdose is not linear: the slope is largely driven by a few urban PUMAs with both very high exposure and very high overdose rates, which is also supported by the Cook’s distance and GAM results below.
-
+The relationship between prison exposure and overdose is not linear: the
+slope is largely driven by a few urban PUMAs with both very high
+exposure and very high overdose rates, which is also supported by the
+Cook’s distance and GAM results below.
 
 ## Cook's distance
 
@@ -1312,7 +1447,15 @@ influence_check %>%
   tab_header(title = "Prison coefficient with and without influential PUMAs")
 ```
 
-Based on the Cook's distance check, the divorce results are not very affected by influential PUMAs (the coefficient stays similar and significant when the influential PUMAs or the 1% most exposed PUMAs are removed). The overdose results are the opposite. At h = 1 km, the coefficient stays positive when the influential PUMAs are removed, but it drops to almost zero when the 25 most exposed PUMAs are removed, so these 25 PUMAs drive the relationship(?). At h = 5 and 10 km the relationship was not significant in the first place, and it disappears in both samples, where outliers/flagged PUMAs are removed.
+Based on the Cook's distance check, the divorce results are not very
+affected by influential PUMAs (the coefficient stays similar and
+significant when the influential PUMAs or the 1% most exposed PUMAs are
+removed). The overdose results are the opposite. At h = 1 km, the
+coefficient stays positive when the influential PUMAs are removed, but
+it drops to almost zero when the 25 most exposed PUMAs are removed, so
+these 25 PUMAs drive the relationship(?). At h = 5 and 10 km the
+relationship was not significant in the first place, and it disappears
+in both samples, where outliers/flagged PUMAs are removed.
 
 ```{r}
 # PUMAs in the top 1% of exposure, for each h (overdose sample)
@@ -1350,7 +1493,10 @@ top1 %>%
              subtitle = str_c("Overdose deaths per 100,000; national mean = ", round(od_mean, 1)))
 ```
 
-The list above shows the 25 PUMAs with the highest exposure (for each h), which largely drive the overdose relationship in the national model. Most of them are geographically concentrated in the Northeast, and all of them are urban!
+The list above shows the 25 PUMAs with the highest exposure (for each
+h), which largely drive the overdose relationship in the national model.
+Most of them are geographically concentrated in the Northeast, and all
+of them are urban!
 
 # INTERACTIONS: Rural vs. urban and South vs. the rest
 
@@ -1358,6 +1504,10 @@ The list above shows the 25 PUMAs with the highest exposure (for each h), which 
 #| label: interaction-setup
 # add a dummy
 # rural = 1 if more than half the population lives in non-metro tracts
+# south = 1 for Census South states (incl. DC)
+south_fips <- c("01", "05", "10", "11", "12", "13", "21", "22", "24",
+                "28", "37", "40", "45", "47", "48", "51", "54")
+
 model_data <- map(model_data, ~ .x %>%
                     mutate(rural = as.integer(pct_pop_nonmetro > 50),
                            south = as.integer(state_fips %in% south_fips)))
@@ -1406,9 +1556,16 @@ rural_results %>%
   tab_header(title = "Prison slope for rural and urban PUMAs (full sample, interaction)")
 ```
 
-The table above shows the prison slope for each exposure measure and its significance in urban and rural PUMAs. For overdose, the rural slope is larger than the urban one for all of the exposures and is statistically significant for three out of four of them (at h = 25 km, p = 0.08). However, the difference between the urban and rural slopes is not statistically significant.
+The table above shows the prison slope for each exposure measure and its
+significance in urban and rural PUMAs. For overdose, the rural slope is
+larger than the urban one for all of the exposures and is statistically
+significant for three out of four of them (at h = 25 km, p = 0.08).
+However, the difference between the urban and rural slopes is not
+statistically significant.
 
-For divorce, the situation is the opposite. The association between prison exposure and divorce is stronger in urban PUMAs, while in rural PUMAs the slope becomes negative and is not significant.
+For divorce, the situation is the opposite. The association between
+prison exposure and divorce is stronger in urban PUMAs, while in rural
+PUMAs the slope becomes negative and is not significant.
 
 The tables below show the full models for each exposure:
 
@@ -1424,7 +1581,10 @@ term_lab <- c(prison_exp_h1         = "Prison exposure, h = 1 km (per 1 SD)",
               pct_unemployed        = "% unemployed",
               log_medhhinc          = "Log median household income",
               pct_bachelors_plus    = "% bachelor's degree or more",
-              pct_nonwhite          = "% nonwhite",
+              pct_black             = "% non-Hispanic Black",
+              pct_hispanic          = "% Hispanic",
+              pct_asian             = "% non-Hispanic Asian",
+              pct_other_race        = "% other race",
               pct_religious         = "% religious adherents")
 
 rural_h1 <- rural_models %>%
@@ -1470,11 +1630,13 @@ rural_h1$tab[[1]]   # overdose
 rural_h1$tab[[2]]   # divorce
 ```
 
-Prison exposure, h = 1 km - the prison exposure slope for urban PUMAs only
-Rural PUMA - how much higher overdose is in a rural PUMA than in urban one at average exposure(?)
-prison_exp_h1:rural (Exposure × rural) - how much steeper the prison exposure slope is in rural PUMAs than in urban ones.
-Slope in urban PUMAs = Prison exposure, h = 1 km
-Slope in Rural PUMAs = Prison exposure, h = 1 km + prison_exp_h1:rural (Exposure × rural)
+Prison exposure, h = 1 km - the prison exposure slope for urban PUMAs
+only Rural PUMA - how much higher overdose is in a rural PUMA than in
+urban one at average exposure(?) prison_exp_h1:rural (Exposure ×
+rural) - how much steeper the prison exposure slope is in rural PUMAs
+than in urban ones. Slope in urban PUMAs = Prison exposure, h = 1 km
+Slope in Rural PUMAs = Prison exposure, h = 1 km + prison_exp_h1:rural
+(Exposure × rural)
 
 ```{r}
 #| label: rural-h5-tables
@@ -1488,7 +1650,10 @@ term_lab <- c(prison_exp_h5         = "Prison exposure, h = 5 km (per 1 SD)",
               pct_unemployed        = "% unemployed",
               log_medhhinc          = "Log median household income",
               pct_bachelors_plus    = "% bachelor's degree or more",
-              pct_nonwhite          = "% nonwhite",
+              pct_black             = "% non-Hispanic Black",
+              pct_hispanic          = "% Hispanic",
+              pct_asian             = "% non-Hispanic Asian",
+              pct_other_race        = "% other race",
               pct_religious         = "% religious adherents")
 
 rural_h5 <- rural_models %>%
@@ -1536,60 +1701,111 @@ rural_h5$tab[[2]]   # divorce
 
 ```{r}
 #| label: rural-h10-tables
-# Full tables for the exposure × rural model, h = 10 km, one per outcome
-term_lab <- c(prison_exp_h10        = "Prison exposure, h = 10 km (per 1 SD)",
-              rural                 = "Rural PUMA (1 = rural)",
-              `prison_exp_h5:rural` = "Exposure × rural",
-              log_pop_density       = "Log population density",
-              pct_pop_nonmetro      = "% population in non-metro tracts",
-              log_pop               = "Log population",
-              pct_unemployed        = "% unemployed",
-              log_medhhinc          = "Log median household income",
-              pct_bachelors_plus    = "% bachelor's degree or more",
-              pct_nonwhite          = "% nonwhite",
-              pct_religious         = "% religious adherents")
+# Journal-style tables for the exposure × rural model, h = 10 km, one per outcome
+x_int <- "prison_exp_h10"
+
+term_lab <- c(prison_exp_h10       = "Prison exposure, h = 10 km (per 1 SD)",
+              rural                = "Rural PUMA (1 = rural)",
+              `prison_exp_h10:rural` = "Exposure × rural",
+              log_pop_density      = "Log population density",
+              pct_pop_nonmetro     = "% population in non-metro tracts",
+              log_pop              = "Log population",
+              pct_unemployed       = "% unemployed",
+              log_medhhinc         = "Log median household income",
+              pct_bachelors_plus   = "% bachelor's degree or more",
+              pct_black            = "% non-Hispanic Black",
+              pct_hispanic         = "% Hispanic",
+              pct_asian            = "% non-Hispanic Asian",
+              pct_other_race       = "% other race",
+              pct_religious        = "% religious adherents")
+
+short_outcome <- c(overdose_rate_2022_2024 = "overdose", pct_divorced_past_yr = "divorce")
 
 rural_h10 <- rural_models %>%
-  filter(x == "prison_exp_h10") %>%
-    mutate(
-    # every coefficient in the model
-    coefs  = map(model, ~ tidy(.x, conf.int = TRUE) %>%
-                   select(-statistic) %>%
-                   mutate(part = "Coefficients",
-                          term = coalesce(term_lab[term], term))),
-    # the prison slope for urban and rural PUMAs (from avg_slopes)
-    groups = map(slopes, ~ .x %>%
-                   mutate(part = "Prison slope by group",
-                          term = if_else(rural == 1, "Slope in rural PUMAs",
-                                                     "Slope in urban PUMAs")) %>%
-                   select(-rural)),
-    # model information
-    fit    = map(model, ~ tibble(part = "Model",
-                                 term = c("PUMAs", "States (fixed effects)", "Within R²"),
-                                 estimate = c(nobs(.x), .x$fixef_sizes[["state_fips"]],
-                                              r2(.x, "wr2")))),
-    #ci written as text here, so the model rows just stay empty
-    rows   = pmap(list(coefs, groups, fit), ~ bind_rows(..1, ..2, ..3) %>%
-                    mutate(ci = if_else(is.na(conf.low), NA_character_,
-                                        sprintf("[%.3f, %.3f]", conf.low, conf.high))) %>%
-                    select(part, term, estimate, std.error, p.value, ci)),
-    tab    = map2(rows, y, ~ .x %>%
-                    gt(groupname_col = "part", rowname_col = "term") %>%
-                    fmt_number(columns = c(estimate, std.error), decimals = 3) %>%
-                    fmt_number(columns = p.value, decimals = 4) %>%
-                    fmt_number(columns = estimate,
-                               rows = term %in% c("PUMAs", "States (fixed effects)"),
-                               decimals = 0) %>%
-                    sub_missing(missing_text = "") %>%
-                    cols_label(estimate = "Estimate", std.error = "SE", p.value = "p",
-                               ci = "95% CI") %>%
-                    tab_header(title = outcomes[.y],
-                               subtitle = "Exposure × rural, h = 10 km, state fixed effects") %>%
-                    tab_source_note("SEs clustered by state. Exposure standardized nationally (mean 0, SD 1)."))
-    )
+  filter(x == x_int) %>%
+  mutate(table_no = c("Table X.", "Table Y."))
 
-rural_h10$tab[[1]]   # overdose
-rural_h10$tab[[2]]   # divorce
+rural_h10_tabs <- pmap(list(rural_h10$model, rural_h10$slopes, rural_h10$y, rural_h10$table_no), ~ {
+  m   <- ..1
+  slp <- ..2
+  yy  <- ..3
+  ttl <- ..4
+
+  # coefficients (interaction moved up, right after the rural dummy) and the two group slopes
+  coef_rows <- tidy(m, conf.int = TRUE) %>%
+    mutate(label = term_lab[term],
+           order = match(term, names(term_lab))) %>%
+    arrange(order) %>%
+    select(label, estimate, std.error, p.value, conf.low, conf.high)
+
+  slope_rows <- slp %>%
+    mutate(label = if_else(rural == 1, "Rural PUMAs", "Urban PUMAs")) %>%
+    arrange(desc(label)) %>%                                   # urban first
+    select(label, estimate, std.error, p.value, conf.low, conf.high)
+
+  fit_rows <- tibble(label = c("State fixed effects", "PUMAs", "Within R²"),
+                     coef  = c("Yes", format(nobs(m), big.mark = ","), sprintf("%.3f", r2(m, "wr2"))))
+
+  bind_rows(coef_rows %>% mutate(panel = "coef"),
+            slope_rows %>% mutate(panel = "slope")) %>%
+    mutate(stars = case_when(p.value < 0.001 ~ "***", p.value < 0.01 ~ "**",
+                             p.value < 0.05 ~ "*", TRUE ~ ""),
+           # 4 decimals for very small numbers, so they don't show as 0.000
+           dig   = if_else(abs(estimate) < 0.01, 4, 3),
+           coef  = str_c(if_else(dig == 4, sprintf("%.4f", estimate), sprintf("%.3f", estimate)), stars),
+           se    = if_else(dig == 4, sprintf("%.4f", std.error), sprintf("%.3f", std.error)),
+           p     = if_else(p.value < 0.001, "< 0.001", sprintf("%.3f", p.value)),
+           ci    = if_else(dig == 4, sprintf("[%.4f, %.4f]", conf.low, conf.high),
+                                     sprintf("[%.3f, %.3f]", conf.low, conf.high))) %>%
+    select(panel, label, coef, se, p, ci) %>%
+    # header row for the slope panel
+    add_row(panel = "slope", label = "Prison slope by group", coef = "", se = "", p = "", ci = "",
+            .before = which(.$panel == "slope")[1]) %>%
+    bind_rows(fit_rows %>% mutate(panel = "fit")) %>%
+    mutate(across(everything(), ~ replace_na(.x, ""))) %>%
+    gt() %>%
+    cols_hide(panel) %>%
+    cols_label(label = "", coef = "Coefficient", se = "SE", p = "p", ci = "95% CI") %>%
+    cols_align(align = "center", columns = c(coef, se, p, ci)) %>%
+    tab_header(title = md(str_c("**", ttl, "** Prison exposure and ", short_outcome[yy],
+                                " in urban and rural PUMAs (h = 10 km)"))) %>%
+    # italic panel heading, indented group rows
+    tab_style(style = cell_text(style = "italic"),
+              locations = cells_body(columns = label, rows = label == "Prison slope by group")) %>%
+    tab_style(style = cell_text(indent = px(15)),
+              locations = cells_body(columns = label, rows = label %in% c("Urban PUMAs", "Rural PUMAs"))) %>%
+    # thin rules above the slope panel and above the model rows
+    tab_style(style = cell_borders(sides = "top", color = "black", weight = px(1)),
+              locations = cells_body(rows = label %in% c("Prison slope by group", "State fixed effects"))) %>%
+    tab_source_note(md(str_c(
+      "*Note:* Outcome: ", str_to_lower(outcomes[yy]), ". OLS with state fixed effects (M3) and an ",
+      "exposure × rural interaction. Rural PUMAs: more than half of the population lives in non-metro tracts. ",
+      "Group slopes are the association between exposure and the outcome within urban and rural PUMAs; ",
+      "the exposure × rural coefficient is their difference. Standard errors clustered by state. ",
+      "Prison exposure is standardized (mean 0, SD 1). \\* p < 0.05, \\*\\* p < 0.01, \\*\\*\\* p < 0.001."))) %>%
+    opt_table_font(font = "Times New Roman") %>%
+    tab_options(
+      heading.align                     = "left",
+      table.font.size                   = px(14),
+      table.border.top.color            = "black",
+      table.border.top.width            = px(2),
+      table.border.bottom.color         = "black",
+      table.border.bottom.width         = px(2),
+      heading.border.bottom.color       = "black",
+      heading.border.bottom.width       = px(1),
+      column_labels.border.top.color    = "black",
+      column_labels.border.bottom.color = "black",
+      column_labels.border.bottom.width = px(1),
+      table_body.border.bottom.color    = "black",
+      table_body.border.bottom.width    = px(1),
+      table_body.hlines.color           = "transparent",
+      data_row.padding                  = px(3),
+      source_notes.font.size            = px(12)
+    )
+})
+
+rural_h10_tabs[[1]]   # overdose
+rural_h10_tabs[[2]]   # divorce
 ```
 
 ```{r}
@@ -1604,7 +1820,10 @@ term_lab <- c(prison_exp_h25         = "Prison exposure, h = 25 km (per 1 SD)",
               pct_unemployed        = "% unemployed",
               log_medhhinc          = "Log median household income",
               pct_bachelors_plus    = "% bachelor's degree or more",
-              pct_nonwhite          = "% nonwhite",
+              pct_black             = "% non-Hispanic Black",
+              pct_hispanic          = "% Hispanic",
+              pct_asian             = "% non-Hispanic Asian",
+              pct_other_race        = "% other race",
               pct_religious         = "% religious adherents")
 
 rural_h25 <- rural_models %>%
@@ -1652,7 +1871,9 @@ rural_h25$tab[[2]]   # divorce
 
 ### test
 
-This is the same setup, but with the 25 most exposed PUMAs removed. The urban slope drops considerably, while the rural slope stays large and significant.
+This is the same setup, but with the 25 most exposed PUMAs removed. The
+urban slope drops considerably, while the rural slope stays large and
+significant.
 
 ```{r}
 #| label: rural-trim-check
@@ -1739,13 +1960,12 @@ rural_log_od %>%
   tab_header(title = "Prison slope for rural and urban PUMAs (log overdose)")
 ```
 
-
-
-
 # NONLINEARITY (GAM)
 
-A GAM (generalized additive model) lets the data choose the shape, instead of forcing linear relationship like OLS (edf ≈ 1 => the relationship is basically a
-straight line, while larger values mean it bends)
+A GAM (generalized additive model) lets the data choose the shape,
+instead of forcing linear relationship like OLS (edf ≈ 1 =\> the
+relationship is basically a straight line, while larger values mean it
+bends)
 
 ```{r}
 #| label: gam-models
@@ -1767,7 +1987,10 @@ gam_models %>%
              subtitle = "edf ≈ 1: linear; larger edf: curved")
 ```
 
-The GAM confirms that the relationship between prison exposure and divorce is linear, while the relationship between prison exposure and overdose is not. The overdose relationship also seems to become increasingly nonlinear as h increases.
+The GAM confirms that the relationship between prison exposure and
+divorce is linear, while the relationship between prison exposure and
+overdose is not. The overdose relationship also seems to become
+increasingly nonlinear as h increases.
 
 ```{r}
 #| label: fig-gam-smooths
@@ -1781,15 +2004,19 @@ walk2(gam_models$model,
 par(mfrow = c(1, 1))
 ```
 
-
 # SPATIAL DIAGNOSTICS
 
-OLS assumes that PUMAs are independent of each other. But if neighboring pumas have similar residuals, this assumption doesn’t hold: the standard errors are wrong, and the model is missing something regional. Here we check this for M3 (all controls + state fixed effects) with all six exposure measures.
+OLS assumes that PUMAs are independent of each other. But if neighboring
+pumas have similar residuals, this assumption doesn’t hold: the standard
+errors are wrong, and the model is missing something regional. Here we
+check this for M3 (all controls + state fixed effects) with all six
+exposure measures.
 
 The neighbors are defined in two ways, to see if the choice matters:
 
-Queen contiguity: PUMAs that share a border or a corner. Two PUMAs (islands) have no neighbors. 
-6 nearest neighbors: every PUMA gets six neighbors, no matter its size.
+Queen contiguity: PUMAs that share a border or a corner. Two PUMAs
+(islands) have no neighbors. 6 nearest neighbors: every PUMA gets six
+neighbors, no matter its size.
 
 ```{r}
 #| label: spatial-setup
@@ -1885,8 +2112,13 @@ residual_moran %>%
   tab_header(title = "Spatial clustering before and after the model")
 ```
 
-Based on Moran’s I, overdose rates are strongly clustered, both for the outcome itself and for the residuals. This clustering might be real, but given the way the puma overdose rates were produced, it may partly be an
-artifact of the data. This is also supported by Moran’s I for suicide rates, which also come from the CDC and show even stronger clustering. This suggests that the way the data are constructed may produce artificial clustering.
+Based on Moran’s I, overdose rates are strongly clustered, both for the
+outcome itself and for the residuals. This clustering might be real, but
+given the way the puma overdose rates were produced, it may partly be an
+artifact of the data. This is also supported by Moran’s I for suicide
+rates, which also come from the CDC and show even stronger clustering.
+This suggests that the way the data are constructed may produce
+artificial clustering.
 
 ## Residual maps
 
@@ -1940,15 +2172,20 @@ resid_map_od / resid_map_div
 # SPATIAL MODELS
 
 | Model | Assumes | Role here |
-|------------------|-------------------------------------|------------------|
+|----|----|----|
 | SEM | nearby PUMAs share unmeasured conditions, so their errors are correlated | main spatial model |
 | SDEM | SEM + exposure in neighboring PUMAs can matter too | do prisons just outside a PUMA matter? |
 
-Both keep the full M3 specification (each outcome with its own controls). They're estimated by maximum likelihood, so the standard errors are model-based, not clustered.
+Both keep the full M3 specification (each outcome with its own
+controls). They're estimated by maximum likelihood, so the standard
+errors are model-based, not clustered.
 
 ## Setup
 
-The spatial models need neighbor relations to go both ways, so the kNN weights were made symmetric: two pumas are neighbors if either one is among the other’s 6 nearest. Because of this, some PUMAs end up with a few more than six neighbors.
+The spatial models need neighbor relations to go both ways, so the kNN
+weights were made symmetric: two pumas are neighbors if either one is
+among the other’s 6 nearest. Because of this, some PUMAs end up with a
+few more than six neighbors.
 
 ```{r}
 #| label: p6-setup
@@ -2042,7 +2279,8 @@ ols_m3 <- results %>%
 
 ## One exposure in detail: OLS vs. SEM vs. SDEM
 
-Set `main_x` at the top of the chunk to choose the exposure. It's also used by the model checks below.
+Set `main_x` at the top of the chunk to choose the exposure. It's also
+used by the model checks below.
 
 ```{r}
 #| label: p6-main-table
@@ -2160,7 +2398,10 @@ error_results %>%
 
 ## Model checks
 
-Three checks for the exposure chosen in `main_x`: a Hausman test (do OLS and SEM coefficients differ more than chance allows?), Moran's I on the SEM and SDEM residuals (should be close to zero), and AIC for OLS M3, SEM and SDEM (lower is better).
+Three checks for the exposure chosen in `main_x`: a Hausman test (do OLS
+and SEM coefficients differ more than chance allows?), Moran's I on the
+SEM and SDEM residuals (should be close to zero), and AIC for OLS M3,
+SEM and SDEM (lower is better).
 
 ```{r}
 #| label: p6-checks
@@ -2207,7 +2448,6 @@ error_results %>%
 length(error_models$sem[[1]]$y)                 # PUMAs in the saved model
 length(p6_weights[[1]][[1]]$neighbours)         # PUMAs in the current neighbor list
 ```
-
 
 # OVERDOSE GEOGRAPHY
 
@@ -2321,5 +2561,3 @@ imap_dfr(subsets, ~ {
              subtitle = "OLS with state fixed effects; p from SEs clustered by state") %>%
   tab_source_note("Global Moran's I uses neighbours within each sample; local Moran's I uses all neighbours (full sample).")
 ```
-
-
